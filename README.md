@@ -1,43 +1,48 @@
-# AdonisJS Lucid Scoped Models
+# @kevinjohn/adonisjs-lucid-scoped-models
 
-Fail-closed tenant/scope isolation mixin, raw query helper, and schema triggers for AdonisJS 7
-Lucid models.
+> Pre-release `0.1.0` — fail-closed tenant and workspace scope isolation for AdonisJS 7 Lucid
+> models, raw Lucid query builders, and SQLite / PostgreSQL migrations.
 
-## Why
+`@kevinjohn/adonisjs-lucid-scoped-models` enforces explicit scope boundaries directly on Lucid
+models and query builders without requiring ambient AsyncLocalStorage context or a service provider.
 
-Implicit ambient tenant context (`AsyncLocalStorage`) hides scope boundaries and breaks easily
-around background jobs, scripts, and explicit database transactions. This package enforces
-**explicit, fail-closed scoping** instead:
+## Features
 
-- Every model read (`all`, `first`, `find`, `findOrFail`, `findBy`, `query`, `paginate`, and
-  relation `.preload()`) **throws `E_MISSING_READ_SCOPE`** unless the caller explicitly passed a
-  scope via `Model.forScope(scopeId)`, `.withScopes((s) => s.applyScope(scopeId))`, or opted out
-  with `Model.unscoped()`.
-- `forScope` and `applyScope` isolate the scope predicate with Lucid's `wrapExisting()` so
-  chained `.where(...).orWhere(...)` clauses stay inside the scope.
-- Every model save and delete requires a valid non-blank scope key (`E_MISSING_WRITE_SCOPE`), and
-  persisted rows refuse scope-column mutations (`E_IMMUTABLE_SCOPE`).
-- Instance `refresh()`, `save()`, and `delete()` pin their generated SQL query to the row's
-  original scope column as defense-in-depth.
-- `guardScope` / `dropScopeGuards` install matching SQLite and PostgreSQL triggers to block
-  cross-scope foreign-key references and scope-column updates at the database layer.
+- **Fail-closed reads and bulk queries**: `Model.all()`, `Model.find()`, `.pojo()`, `.count()`,
+  `.paginate()`, relation preloads, relation sub-queries (`whereHas`, `withCount`, `loadCount`),
+  and bulk `.update()` / `.delete()` / `.increment()` / `.decrement()` throw
+  `E_SCOPED_MODEL_MISSING_READ_SCOPE` unless explicitly scoped via `Model.forScope(scopeId)`,
+  `.withScopes((s) => s.applyScope(scopeId))`, or `Model.unscoped()`.
+- **Query-builder hardening**: leading `.orWhere(...)` and `.wrapExisting().orWhere(...)` clauses
+  stay inside the scope predicate, `.clearWhere()` cannot remove the scope filter, table aliases
+  qualify dynamically, clones and `groupLimit()` inherit scope, and scoped `UNION` / `UNION ALL`
+  rejects unscoped branches.
+- **Immutable writes & quiet lifecycle**: `save`, `saveQuietly`, `create`, `createQuietly`,
+  `createMany`, `createManyQuietly`, `delete`, `deleteQuietly`, and late `@beforeSave` hooks
+  require a valid scope (`E_SCOPED_MODEL_MISSING_WRITE_SCOPE`) and forbid changing the scope column
+  on persisted rows (`E_SCOPED_MODEL_IMMUTABLE_SCOPE`). `Model.truncate()` always fails closed.
+- **Partial-projection and soft-delete safe**: persisted rows loaded without selecting the scope
+  column fail closed on `refresh()`, `save()`, `delete()`, and `lockForUpdate()`. Composes cleanly
+  with soft-delete mixins in either order.
+- **Typed key formats**: `'string'`, `'integer'`, and `'uuid'` key types with narrowed TypeScript
+  signatures (`ScopeKeyFor<K>`).
+- **Hardened raw query builder**: `forScopeQuery(client, { table, column, scopeId })` applies the
+  same predicate-isolation, `.clearWhere()`, alias, clone, and union protections to raw queries.
+- **Database-level schema constraints**: `new ScopeConstraints(db).install(...)` installs
+  idempotent, transactional SQLite and PostgreSQL triggers with deterministic 63-byte-bounded
+  identifiers.
 
-## Requirements
-
-- Node.js `>=24.11.1`
-- `@adonisjs/core` `^7.0.0`
-- `@adonisjs/lucid` `^22.0.0`
-
-## Usage
-
-### 1. Compose a scoped Lucid model
+## Quick start
 
 ```ts
 import { compose } from '@adonisjs/core/helpers'
 import { BaseModel, column } from '@adonisjs/lucid/orm'
 import { withScopeColumn } from '@kevinjohn/adonisjs-lucid-scoped-models'
 
-export default class Project extends compose(BaseModel, withScopeColumn({ column: 'company_id' })) {
+export default class Project extends compose(
+  BaseModel,
+  withScopeColumn({ column: 'company_id', keyType: 'uuid' })
+) {
   @column({ isPrimary: true })
   declare id: string
 
@@ -47,66 +52,40 @@ export default class Project extends compose(BaseModel, withScopeColumn({ column
   @column()
   declare name: string
 }
+
+// Scoped reads stay isolated even with leading .orWhere()
+const rows = await Project.forScope(companyId).orWhere('name', 'Alpha')
+
+// Relation preload & sub-queries require explicit scope on scoped related models
+const projects = await Project.forScope(companyId).preload('tasks', (query) => {
+  query.withScopes((scopes) => scopes.applyScope(companyId))
+})
 ```
 
-Use `{ column: 'tenant_id', property: 'tenantId', keyType: 'integer' }` for positive-integer
-scope keys, or `allowUnscoped: false` to disallow `Model.unscoped()` on sensitive models.
-
-### 2. Read and write explicitly by scope
-
-```ts
-// Scoped reads (with optional caller transaction):
-const projects = await Project.forScope(companyId, { client: trx })
-  .where('status', 'active')
-  .orWhere('status', 'draft')
-
-// Scoped pagination:
-const page = await Project.forScope(companyId).paginate(1, 25)
-
-// Scoped relation preloads:
-const project = await Project.forScope(companyId)
-  .where('id', projectId)
-  .preload('tasks', (tasks) => tasks.withScopes((s) => s.applyScope(companyId)))
-  .firstOrFail()
-
-// Explicit cross-scope maintenance read (when allowUnscoped is true, the default):
-const allProjects = await Project.unscoped()
-```
-
-### 3. Bulk queries (where Lucid bypasses model hooks)
-
-Lucid's query builder `.update()` and `.delete()` do not run model hooks. Use `Model.forScope(...)`
-or `forScopeQuery(...)` so the scope predicate is still enforced and grouped:
+### Raw scoped queries
 
 ```ts
 import { forScopeQuery } from '@kevinjohn/adonisjs-lucid-scoped-models'
 
-await forScopeQuery(trx, 'tasks', 'company_id', companyId).where('archived', true).delete()
+await forScopeQuery(trx, {
+  table: 'tasks',
+  column: 'company_id',
+  scopeId: companyId,
+})
+  .where('archived', true)
+  .delete()
 ```
 
-Note: Do not chain `.orWhere(...)` as the very first predicate directly after `forScope` /
-`forScopeQuery`; always begin your caller predicates with `.where(...)` before `.orWhere(...)`.
-
-### 4. Database-layer scope guards (SQLite & PostgreSQL)
+### Migration triggers
 
 ```ts
 import { BaseSchema } from '@adonisjs/lucid/schema'
-import { dropScopeGuards, guardScope } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
+import { ScopeConstraints } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
 
 export default class extends BaseSchema {
   async up() {
     this.defer(async (db) => {
-      await guardScope(db, {
-        table: 'tasks',
-        scopeColumn: 'company_id',
-        references: [{ column: 'project_id', table: 'projects' }],
-      })
-    })
-  }
-
-  async down() {
-    this.defer(async (db) => {
-      await dropScopeGuards(db, {
+      await new ScopeConstraints(db).install({
         table: 'tasks',
         scopeColumn: 'company_id',
         references: [{ column: 'project_id', table: 'projects' }],
@@ -116,13 +95,26 @@ export default class extends BaseSchema {
 }
 ```
 
-## Non-goals
+## Documentation
 
-- No `AsyncLocalStorage` ambient tenant context.
-- No HTTP subdomain/header tenant resolution (use `@kevinjohn/adonisjs-access-control` scope
-  middleware or application route middleware).
-- No database-per-tenant or schema-per-tenant connection switching.
+- [Getting started](docs/guide/getting-started.md)
+- [Scope contract and limits](docs/reference/scope-contract.md)
+- [Errors](docs/reference/errors.md)
+- [User stories](user-stories/README.md)
+- [Contributing](.github/CONTRIBUTING.md)
+- [Security policy](.github/SECURITY.md)
 
-## License
+## Development
 
-MIT. See [LICENSE.md](LICENSE.md).
+```sh
+pnpm install
+pnpm check
+pnpm test:built-exports
+pnpm test:consumer
+pnpm docs:check
+pnpm docs:build
+```
+
+## Licence
+
+MIT — see [LICENSE.md](LICENSE.md).

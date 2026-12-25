@@ -1,6 +1,6 @@
 {
   "name": "@kevinjohn/adonisjs-lucid-scoped-models",
-  "description": "Fail-closed tenant/scope isolation mixin and schema guards for AdonisJS 7 Lucid models",
+  "description": "Fail-closed scope isolation mixin and schema constraints for AdonisJS 7 Lucid models",
   "version": "0.1.0",
   "engines": {
     "node": ">=24.11.1"
@@ -43,7 +43,9 @@
     "compile": "tsdown && tsc -p tsconfig.build.json --emitDeclarationOnly --declaration",
     "build": "pnpm compile",
     "test:built-exports": "pnpm build && TEST_BUILT_EXPORTS=1 pnpm quick:test --files=tests/package_exports.spec.ts",
+    "test:consumer": "node --import=@poppinss/ts-exec --enable-source-maps bin/test_consumer.ts",
     "check": "pnpm format:check && pnpm typecheck && pnpm test",
+    "release": "bash bin/release_check.sh",
     "docs:check": "node --import=@poppinss/ts-exec --enable-source-maps bin/docs_check.ts",
     "docs:api": "typedoc",
     "docs:dev": "pnpm docs:api && vitepress dev docs",
@@ -130,7 +132,6 @@
       "./src/types.ts"
     ],
     "outDir": "./build",
-    "unbundle": true,
     "clean": true,
     "format": "esm",
     "minify": "dce-only",

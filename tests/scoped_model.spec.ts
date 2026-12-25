@@ -1,400 +1,960 @@
-import { randomUUID } from 'node:crypto'
+/*
+ * @kevinjohn/adonisjs-lucid-scoped-models
+ *
+ * (c) 2026 Kevinjohn Gallagher
+ *
+ * For the full copyright and license information, please view the LICENSE.md
+ * file that was distributed with this source code.
+ */
+
+import { test } from '@japa/runner'
 import { compose } from '@adonisjs/core/helpers'
-import { Emitter } from '@adonisjs/core/events'
-import { AppFactory } from '@adonisjs/core/factories/app'
-import { LoggerFactory } from '@adonisjs/core/factories/logger'
-import { Database } from '@adonisjs/lucid/database'
-import { BaseModel, column, hasMany } from '@adonisjs/lucid/orm'
-import type { HasMany } from '@adonisjs/lucid/types/relations'
-import { getActiveTest, test } from '@japa/runner'
-import { errors, forScopeQuery, withScopeColumn } from '../index.ts'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import { BaseModel, beforeSave, belongsTo, column, hasMany } from '@adonisjs/lucid/orm'
+import { errors as lucidErrors } from '@adonisjs/lucid'
+import type { BelongsTo, HasMany } from '@adonisjs/lucid/types/relations'
+import { errors, extendModelQueryBuilder, forScopeQuery, withScopeColumn } from '../index.ts'
+import { PROTOCOL, SCOPED_MODEL } from '../src/state.ts'
+import { createTestDatabase } from './helpers/database.ts'
+import { withSoftDeletesStub } from './helpers/soft_delete_stub.ts'
 
-const dbClient = process.env.DB_CLIENT ?? 'better-sqlite3'
-if (dbClient !== 'pg' && dbClient !== 'better-sqlite3') {
-  throw new Error(`Unsupported DB_CLIENT: ${dbClient}. Use better-sqlite3 or pg.`)
+class Project extends compose(BaseModel, withScopeColumn({ column: 'company_id' })) {
+  static table = 'projects'
+  static selfAssignPrimaryKey = true
+
+  @column({ isPrimary: true })
+  declare id: string
+
+  @column()
+  declare companyId: string
+
+  @column()
+  declare name: string
+
+  @column()
+  declare count: number
+
+  @hasMany(() => Task, { foreignKey: 'projectId' })
+  declare tasks: HasMany<typeof Task>
 }
 
-async function createDatabase() {
-  const activeTest = getActiveTest()
-  if (!activeTest) throw new Error('Database fixtures require an active test')
+class Task extends compose(
+  BaseModel,
+  withScopeColumn({ column: 'company_id', allowUnscoped: false })
+) {
+  static table = 'tasks'
+  static selfAssignPrimaryKey = true
 
-  const app = new AppFactory().create(new URL('../', import.meta.url), () => {})
-  const db = new Database(
-    {
-      connection: dbClient,
-      connections: {
-        'better-sqlite3': {
-          client: 'better-sqlite3',
-          connection: { filename: ':memory:' },
-        },
-        'pg': {
-          client: 'pg',
-          connection: {
-            host: process.env.DB_HOST ?? '127.0.0.1',
-            port: Number(process.env.DB_PORT ?? 55435),
-            user: process.env.DB_USER ?? 'package_test',
-            password: process.env.DB_PASSWORD ?? 'package_test',
-            database: process.env.DB_DATABASE ?? 'package_test',
-          },
-        },
-      },
-    },
-    new LoggerFactory().create(),
-    new Emitter(app)
-  )
+  @column({ isPrimary: true })
+  declare id: string
 
-  let pgTransaction: Awaited<ReturnType<Database['beginGlobalTransaction']>> | undefined
-  activeTest.cleanup(async () => {
-    try {
-      await pgTransaction?.rollback()
-    } finally {
-      await db.manager.closeAll()
-    }
-  })
-  if (dbClient === 'pg') pgTransaction = await db.beginGlobalTransaction()
-  const client = pgTransaction ?? db.connection()
-  return { db, client }
+  @column()
+  declare companyId: string
+
+  @column()
+  declare projectId: string
+
+  @column()
+  declare title: string
+
+  @belongsTo(() => Project, { foreignKey: 'projectId' })
+  declare project: BelongsTo<typeof Project>
 }
 
-async function createStringFixture(options: { allowUnscoped?: boolean } = {}) {
-  const { db, client } = await createDatabase()
-  const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
-  const projectsTable = `projects_${suffix}`
-  const tasksTable = `tasks_${suffix}`
+class NumericScopedItem extends compose(
+  BaseModel,
+  withScopeColumn({ column: 'tenant_id', property: 'orgId', keyType: 'integer' })
+) {
+  static table = 'numeric_items'
 
-  await client.schema.createTable(projectsTable, (table) => {
+  @column({ isPrimary: true })
+  declare id: number
+
+  @column({ columnName: 'tenant_id' })
+  declare orgId: number
+
+  @column()
+  declare label: string
+}
+
+class UuidScopedItem extends compose(
+  BaseModel,
+  withScopeColumn({ column: 'workspace_id', keyType: 'uuid' })
+) {
+  static table = 'uuid_items'
+  static selfAssignPrimaryKey = true
+
+  @column({ isPrimary: true })
+  declare id: string
+
+  @column()
+  declare workspaceId: string
+
+  @column()
+  declare title: string
+}
+
+class UnscopedNote extends BaseModel {
+  static table = 'unscoped_notes'
+
+  @column({ isPrimary: true })
+  declare id: string
+
+  @column()
+  declare body: string
+}
+
+class SoftThenScoped extends compose(
+  BaseModel,
+  withSoftDeletesStub,
+  withScopeColumn({ column: 'company_id' })
+) {
+  static table = 'soft_items'
+  static selfAssignPrimaryKey = true
+
+  @column({ isPrimary: true })
+  declare id: string
+
+  @column()
+  declare companyId: string
+
+  @column()
+  declare title: string
+}
+
+class ScopedThenSoft extends compose(
+  BaseModel,
+  withScopeColumn({ column: 'company_id' }),
+  withSoftDeletesStub
+) {
+  static table = 'soft_items'
+  static selfAssignPrimaryKey = true
+
+  @column({ isPrimary: true })
+  declare id: string
+
+  @column()
+  declare companyId: string
+
+  @column()
+  declare title: string
+}
+
+async function setupTables(conn: Awaited<ReturnType<typeof createTestDatabase>>['conn']) {
+  await conn.schema.dropTableIfExists('tasks')
+  await conn.schema.dropTableIfExists('projects')
+  await conn.schema.dropTableIfExists('numeric_items')
+  await conn.schema.dropTableIfExists('uuid_items')
+  await conn.schema.dropTableIfExists('unscoped_notes')
+  await conn.schema.dropTableIfExists('soft_items')
+
+  await conn.schema.createTable('projects', (table) => {
     table.string('id').primary()
     table.string('company_id').notNullable()
     table.string('name').notNullable()
-    table.string('status').notNullable().defaultTo('active')
+    table.integer('count').notNullable().defaultTo(0)
   })
-  await client.schema.createTable(tasksTable, (table) => {
+  await conn.schema.createTable('tasks', (table) => {
     table.string('id').primary()
     table.string('company_id').notNullable()
     table.string('project_id').notNullable()
     table.string('title').notNullable()
   })
-
-  class Task extends compose(BaseModel, withScopeColumn({ column: 'company_id', ...options })) {
-    static table = tasksTable
-    static selfAssignPrimaryKey = true
-
-    @column({ isPrimary: true })
-    declare id: string
-
-    @column()
-    declare companyId: string
-
-    @column()
-    declare projectId: string
-
-    @column()
-    declare title: string
-  }
-
-  class Project extends compose(BaseModel, withScopeColumn({ column: 'company_id', ...options })) {
-    static table = projectsTable
-    static selfAssignPrimaryKey = true
-
-    @column({ isPrimary: true })
-    declare id: string
-
-    @column()
-    declare companyId: string
-
-    @column()
-    declare name: string
-
-    @column()
-    declare status: string
-
-    @hasMany(() => Task, { foreignKey: 'projectId' })
-    declare tasks: HasMany<typeof Task>
-  }
-
-  Project.useAdapter(db.modelAdapter())
-  Task.useAdapter(db.modelAdapter())
-
-  return { db, client, Project, Task, projectsTable, tasksTable }
+  await conn.schema.createTable('numeric_items', (table) => {
+    table.increments('id').primary()
+    table.integer('tenant_id').notNullable()
+    table.string('label').notNullable()
+  })
+  await conn.schema.createTable('uuid_items', (table) => {
+    table.string('id').primary()
+    table.string('workspace_id').notNullable()
+    table.string('title').notNullable()
+  })
+  await conn.schema.createTable('unscoped_notes', (table) => {
+    table.string('id').primary()
+    table.string('body').notNullable()
+  })
+  await conn.schema.createTable('soft_items', (table) => {
+    table.string('id').primary()
+    table.string('company_id').notNullable()
+    table.string('title').notNullable()
+    table.string('deleted_at').nullable()
+  })
 }
 
-test.group(`Scoped models on ${dbClient}`, () => {
-  test('validates withScopeColumn options eagerly', ({ assert }) => {
-    for (const invalid of [null, [], 'company_id', 42]) {
-      assert.throws(() => withScopeColumn(invalid as never), errors.E_INVALID_SCOPE_CONFIGURATION)
-    }
-    for (const badColumn of ['', 'company-id', '1company', 'company id', 42]) {
-      assert.throws(
-        () => withScopeColumn({ column: badColumn as never }),
-        errors.E_INVALID_SCOPE_CONFIGURATION
-      )
-    }
-    for (const badProperty of ['', '   ', 42]) {
-      assert.throws(
-        () => withScopeColumn({ column: 'company_id', property: badProperty as never }),
-        errors.E_INVALID_SCOPE_CONFIGURATION
-      )
-    }
-    assert.throws(
-      () => withScopeColumn({ column: 'company_id', keyType: 'uuid' as never }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
-    )
-    assert.throws(
-      () => withScopeColumn({ column: 'company_id', allowUnscoped: 'yes' as never }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
-    )
+async function seedProjectsAndTasks(conn: Awaited<ReturnType<typeof createTestDatabase>>['conn']) {
+  await conn.table('projects').insert([
+    { id: 'p-1', company_id: 'co-a', name: 'Alpha', count: 1 },
+    { id: 'p-2', company_id: 'co-a', name: 'Beta', count: 2 },
+    { id: 'p-3', company_id: 'co-b', name: 'Gamma', count: 3 },
+  ])
+  await conn.table('tasks').insert([
+    { id: 't-1', company_id: 'co-a', project_id: 'p-1', title: 'A1' },
+    { id: 't-2', company_id: 'co-a', project_id: 'p-1', title: 'A2' },
+    { id: 't-3', company_id: 'co-b', project_id: 'p-3', title: 'B1' },
+    // Deliberately cross-scoped row to prove relation queries still enforce Task scope.
+    { id: 't-leak', company_id: 'co-b', project_id: 'p-1', title: 'Leak' },
+  ])
+}
+
+test.group('withScopeColumn — fail-closed reads & query builder hardening', (group) => {
+  let ctx: Awaited<ReturnType<typeof createTestDatabase>>
+
+  group.each.setup(async () => {
+    ctx = await createTestDatabase()
+    await setupTables(ctx.conn)
+    await seedProjectsAndTasks(ctx.conn)
   })
 
-  test('fails closed on every unscoped model read path', async ({ assert }) => {
-    const { Project } = await createStringFixture()
-    const created = await Project.create({
-      id: 'p1',
-      companyId: 'acme',
-      name: 'Alpha',
-      status: 'active',
-    })
-
-    for (const attempt of [
-      () => Project.all(),
-      () => Project.first(),
-      () => Project.find(created.id),
-      () => Project.findOrFail(created.id),
-      () => Project.findBy('name', 'Alpha'),
-      () => Project.query().exec(),
-      () => Project.query().paginate(1, 10),
-    ]) {
-      const error = await attempt().then(
-        () => assert.fail('Expected unscoped read to fail closed'),
-        (cause: unknown) => cause
-      )
-      assert.instanceOf(error, errors.E_MISSING_READ_SCOPE)
-      assert.include(error as InstanceType<typeof errors.E_MISSING_READ_SCOPE>, {
-        code: 'E_MISSING_READ_SCOPE',
-        model: 'Project',
-        column: 'company_id',
-      })
-    }
+  group.each.teardown(async () => {
+    await ctx.close()
   })
 
-  test('isolates reads, orWhere chains, pagination, transactions, and preloads by scope', async ({
+  test('fails closed on every unscoped read path including pojo, count, paginate, and bulk writes', async ({
     assert,
   }) => {
-    const { client, Project, Task } = await createStringFixture()
-    await Project.createMany([
-      { id: 'p1', companyId: 'acme', name: 'Acme Active', status: 'active' },
-      { id: 'p2', companyId: 'acme', name: 'Acme Draft', status: 'draft' },
-      { id: 'p3', companyId: 'beta', name: 'Beta Draft', status: 'draft' },
-      { id: 'p4', companyId: 'beta', name: 'Beta Archived', status: 'archived' },
-    ])
-    await Task.createMany([
-      { id: 't1', companyId: 'acme', projectId: 'p1', title: 'Acme Task' },
-      { id: 't2', companyId: 'beta', projectId: 'p1', title: 'Leak Attempt' },
-    ])
+    await assert.rejects(() => Project.all(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(() => Project.first(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(() => Project.find('p-1'), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(
+      () => Project.query().paginate(1, 10),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(() => Project.query().pojo(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(
+      () => Project.query().pojo().first(),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.query().pojo().paginate(1, 10),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.query().count('* as total').pojo(),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.query().update({ name: 'Hacked' }),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(() => Project.query().delete(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(() => Project.query().del(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+    await assert.rejects(
+      () => Project.query().increment('count', 1),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.query().decrement('count', 1),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(() => Project.truncate(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
 
-    // Chained .where(...).orWhere(...) stays inside the tenant scope.
-    const acmeMatches = await Project.forScope('acme')
-      .where('status', 'active')
-      .orWhere('status', 'draft')
-      .orderBy('id', 'asc')
+    // Unscoped non-scoped models continue working normally.
+    await ctx.conn.table('unscoped_notes').insert({ id: 'n-1', body: 'hello' })
+    const notes = await UnscopedNote.all()
+    assert.equal(notes.length, 1)
+  })
+
+  test('forScope isolates reads, pojo, paginate, clone, and bulk writes across scopes', async ({
+    assert,
+  }) => {
+    const aRows = await Project.forScope('co-a').orderBy('id', 'asc')
     assert.deepEqual(
-      acmeMatches.map((row) => row.id),
-      ['p1', 'p2']
+      aRows.map((row) => row.id),
+      ['p-1', 'p-2']
     )
 
-    // Named applyScope wraps existing caller .where(...).orWhere(...) groups too.
-    const viaScope = await Project.query()
-      .where('status', 'draft')
-      .orWhere('status', 'archived')
-      .withScopes((scopes) => scopes.applyScope('beta'))
-      .orderBy('id', 'asc')
+    const pojoRows = await Project.forScope('co-a').pojo().orderBy('id', 'asc')
     assert.deepEqual(
-      viaScope.map((row) => row.id),
-      ['p3', 'p4']
+      pojoRows.map((row: any) => row.id),
+      ['p-1', 'p-2']
     )
 
-    // Pagination propagates scope verification to the count query.
-    const page = await Project.forScope('acme').orderBy('id', 'asc').paginate(1, 1)
+    const page = await Project.forScope('co-a').orderBy('id', 'asc').paginate(1, 1)
     assert.equal(page.total, 2)
     assert.deepEqual(
       page.all().map((row) => row.id),
-      ['p1']
+      ['p-1']
     )
 
-    // Explicit transaction client passes through forScope cleanly.
-    const inTrx = await client.transaction(async (trx) => {
-      return Project.forScope('beta', { client: trx }).orderBy('id', 'asc')
+    // Repeated toSQL() + exec() + clone() stays idempotent and keeps scope.
+    const baseQuery = Project.forScope('co-a').where('name', 'Alpha')
+    assert.include(baseQuery.toSQL().sql, 'company_id')
+    assert.include(baseQuery.toSQL().sql, 'company_id')
+    const cloned = baseQuery.clone()
+    const clonedRows = await cloned
+    assert.deepEqual(
+      clonedRows.map((row) => row.id),
+      ['p-1']
+    )
+    const baseRows = await baseQuery
+    assert.deepEqual(
+      baseRows.map((row) => row.id),
+      ['p-1']
+    )
+
+    // Bulk scoped update / increment / decrement / delete never touch co-b.
+    await Project.forScope('co-a').orWhere('id', 'p-3').update({ name: 'Renamed' })
+    await Project.forScope('co-a').orWhere('id', 'p-3').increment('count', 10)
+    await Project.forScope('co-a').orWhere('id', 'p-3').decrement('count', 5)
+    const untouched = await Project.forScope('co-b').where('id', 'p-3').firstOrFail()
+    assert.equal(untouched.name, 'Gamma')
+    assert.equal(untouched.count, 3)
+
+    await Project.forScope('co-a').where('id', 'p-2').delete()
+    const remainingAll = await Project.unscoped().orderBy('id', 'asc')
+    assert.deepEqual(
+      remainingAll.map((row) => row.id),
+      ['p-1', 'p-3']
+    )
+  })
+
+  test('leading orWhere, wrapExisting().orWhere, and clearWhere cannot escape scope', async ({
+    assert,
+  }) => {
+    const leadingOr = await Project.forScope('co-a').orWhere('id', 'p-3')
+    assert.deepEqual(
+      leadingOr.map((row) => row.id),
+      []
+    )
+
+    const wrappedOr = await Project.forScope('co-a')
+      .where('name', 'Alpha')
+      .where('count', 1)
+      .wrapExisting()
+      .orWhere('id', 'p-3')
+      .where('count', 3)
+    assert.deepEqual(
+      wrappedOr.map((row) => row.id),
+      ['p-1']
+    )
+
+    const chainedOr = await Project.forScope('co-a').where('name', 'Alpha').orWhere('id', 'p-3')
+    assert.deepEqual(
+      chainedOr.map((row) => row.id),
+      ['p-1']
+    )
+
+    // Calling clearWhere() (even after toSQL()) cannot strip the scope filter.
+    const cleared = Project.forScope('co-a').where('name', 'Alpha')
+    cleared.toSQL()
+    cleared.clearWhere()
+    const clearedRows = await cleared.orderBy('id', 'asc')
+    assert.deepEqual(
+      clearedRows.map((row) => row.id),
+      ['p-1', 'p-2']
+    )
+
+    // Child query callback (where((sub) => ...)) works cleanly inside the outer scope.
+    const nested = await Project.forScope('co-a').where((sub) => {
+      sub.where('id', 'p-1').orWhere('id', 'p-3')
     })
     assert.deepEqual(
-      inTrx.map((row) => row.id),
-      ['p3', 'p4']
+      nested.map((row) => row.id),
+      ['p-1']
     )
+  })
 
-    // Preloading a scoped child fails closed without applyScope, and isolates rows with it.
+  test('relation preload, groupLimit, whereHas, withCount, and loadCount enforce scope on related models', async ({
+    assert,
+  }) => {
+    // Unscoped relation preload, whereHas, withCount, and loadCount all fail closed.
     await assert.rejects(
-      () => Project.forScope('acme').where('id', 'p1').preload('tasks').firstOrFail(),
-      errors.E_MISSING_READ_SCOPE
+      () => Project.forScope('co-a').preload('tasks'),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
     )
-    const loaded = await Project.forScope('acme')
-      .where('id', 'p1')
-      .preload('tasks', (tasks) => tasks.withScopes((scopes) => scopes.applyScope('acme')))
+    await assert.rejects(
+      () => Project.forScope('co-a').whereHas('tasks', (q) => q.where('title', 'A1')),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.forScope('co-a').whereDoesntHave('tasks', (q) => q.where('title', 'A1')),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.forScope('co-a').has('tasks'),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    await assert.rejects(
+      () => Project.forScope('co-a').withCount('tasks'),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+
+    const p1 = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+    await assert.rejects(() => p1.loadCount('tasks'), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+
+    // Properly scoped preload + groupLimit + leading orWhere on preload excludes t-leak.
+    const preloaded = await Project.forScope('co-a')
+      .where('id', 'p-1')
+      .preload('tasks', (q) => {
+        q.withScopes((s) => s.applyScope('co-a'))
+          .orWhere('id', 't-leak')
+          .orderBy('id', 'asc')
+          .groupLimit(5)
+      })
+    assert.deepEqual(
+      preloaded[0].tasks.map((t) => t.id),
+      []
+    )
+
+    const preloadedAll = await Project.forScope('co-a')
+      .where('id', 'p-1')
+      .preload('tasks', (q) => {
+        q.withScopes((s) => s.applyScope('co-a'))
+          .groupOrderBy('id', 'asc')
+          .groupLimit(1)
+      })
+    assert.deepEqual(
+      preloadedAll[0].tasks.map((t) => t.id),
+      ['t-1']
+    )
+
+    // Scoped whereHas, withCount, and loadCount succeed and ignore t-leak from co-b.
+    const hasScoped = await Project.forScope('co-a').whereHas('tasks', (q) => {
+      q.withScopes((s) => s.applyScope('co-a'))
+    })
+    assert.deepEqual(
+      hasScoped.map((p) => p.id),
+      ['p-1']
+    )
+
+    const counted = await Project.forScope('co-a')
+      .where('id', 'p-1')
+      .withCount('tasks', (q) => {
+        q.withScopes((s) => s.applyScope('co-a'))
+      })
       .firstOrFail()
-    assert.deepEqual(
-      loaded.tasks.map((task) => task.id),
-      ['t1']
-    )
+    assert.equal(Number(counted.$extras.tasks_count), 2)
+
+    await p1.loadCount('tasks', (q) => {
+      q.withScopes((s) => s.applyScope('co-a'))
+    })
+    assert.equal(Number(p1.$extras.tasks_count), 2)
   })
 
-  test('supports explicit unscoped reads and disallows them when allowUnscoped is false', async ({
+  test('table aliases including literal-dot aliases qualify the scope column dynamically', async ({
     assert,
   }) => {
-    const allowed = await createStringFixture()
-    await allowed.Project.createMany([
-      { id: 'p1', companyId: 'acme', name: 'Acme', status: 'active' },
-      { id: 'p2', companyId: 'beta', name: 'Beta', status: 'active' },
-    ])
-    const all = await allowed.Project.unscoped().orderBy('id', 'asc')
+    const objectAlias = await Project.forScope('co-a')
+      .from({ p: 'projects' })
+      .select('p.*')
+      .orderBy('p.id', 'asc')
     assert.deepEqual(
-      all.map((row) => row.id),
-      ['p1', 'p2']
+      objectAlias.map((row) => row.id),
+      ['p-1', 'p-2']
     )
 
-    const strict = await createStringFixture({ allowUnscoped: false })
-    assert.throws(() => strict.Project.unscoped(), errors.E_UNSCOPED_READ_DISALLOWED)
+    const stringAlias = await Project.forScope('co-a')
+      .from('projects as p')
+      .select('p.*')
+      .orderBy('p.id', 'asc')
+    assert.deepEqual(
+      stringAlias.map((row) => row.id),
+      ['p-1', 'p-2']
+    )
+
+    const dottedAlias = Project.forScope('co-a').from({ 'app.p': 'projects' }).toSQL()
+    assert.include(dottedAlias.sql, '`app.p`.`company_id`')
+
+    // Plain schema.table string without alias keeps Knex dot splitting.
+    const schemaQualified = Project.forScope('co-a').from('main.projects').toSQL()
+    assert.include(schemaQualified.sql, '`main`.`projects`.`company_id`')
+
+    // Edge cases: empty alias suffix or blank object alias falls back safely.
+    const emptyAlias = Project.forScope('co-a').from('projects as ').toSQL()
+    assert.include(emptyAlias.sql, 'company_id')
+    const blankObjectAlias = Project.forScope('co-a').from({ '   ': 'projects' }).toSQL()
+    assert.include(blankObjectAlias.sql, '`projects`.`company_id`')
   })
 
-  test('enforces valid write scope, immutability, refresh, and defense-in-depth instance queries', async ({
+  test('union and unionAll reject unscoped model branches, callbacks, and raw queries', async ({
     assert,
   }) => {
-    const { client, Project } = await createStringFixture()
-
-    // Missing or blank scope fails on create.
-    for (const badScope of ['', '   ', 'x'.repeat(256), undefined, 42]) {
-      const row = new Project()
-      row.id = `bad-${String(badScope).slice(0, 6)}`
-      row.name = 'Bad'
-      row.status = 'active'
-      Reflect.set(row, 'companyId', badScope)
-      await assert.rejects(() => row.save(), errors.E_MISSING_WRITE_SCOPE)
-    }
-
-    const project = await Project.create({
-      id: 'p1',
-      companyId: 'acme',
-      name: 'Original',
-      status: 'active',
-    })
-
-    // Updating non-scope fields and refreshing works.
-    project.name = 'Renamed'
-    await project.save()
-    await project.refresh()
-    assert.equal(project.name, 'Renamed')
-
-    // Mutating companyId on a persisted row fails on save and delete.
-    project.companyId = 'beta'
-    await assert.rejects(() => project.save(), errors.E_IMMUTABLE_SCOPE)
-    await assert.rejects(() => project.delete(), errors.E_IMMUTABLE_SCOPE)
-
-    // Restoring original scope allows clean delete.
-    project.companyId = 'acme'
-    await project.delete()
-    assert.isNull(await Project.forScope('acme').where('id', 'p1').first())
-
-    // Defense-in-depth: $getQueryFor rejects corrupted/missing scope on quiet updates & refresh.
-    const corrupted = new Project()
-    corrupted.id = 'p2'
-    corrupted.name = 'Corrupted'
-    corrupted.status = 'active'
-    Reflect.set(corrupted, 'companyId', '')
-    assert.throws(() => corrupted.$getQueryFor('refresh', client), errors.E_MISSING_READ_SCOPE)
-    assert.throws(() => corrupted.$getQueryFor('update', client), errors.E_MISSING_WRITE_SCOPE)
-    assert.throws(() => corrupted.$getQueryFor('delete', client), errors.E_MISSING_WRITE_SCOPE)
-
-    // Invalid scope values passed to forScope / applyScope fail immediately.
-    for (const badScope of ['', '   ', 'x'.repeat(256), 123 as never, null as never]) {
-      assert.throws(() => Project.forScope(badScope), errors.E_INVALID_SCOPE_VALUE)
-      assert.throws(
-        () => Project.query().withScopes((scopes) => scopes.applyScope(badScope)),
-        errors.E_INVALID_SCOPE_VALUE
-      )
-    }
-  })
-
-  test('supports integer scope keys and custom property names', async ({ assert }) => {
-    const { db, client } = await createDatabase()
-    const tableName = `items_${randomUUID().replaceAll('-', '').slice(0, 12)}`
-    await client.schema.createTable(tableName, (table) => {
-      table.increments('id')
-      table.integer('tenant_id').notNullable()
-      table.string('title').notNullable()
-    })
-
-    class Item extends compose(
-      BaseModel,
-      withScopeColumn({ column: 'tenant_id', property: 'orgId', keyType: 'integer' })
-    ) {
-      static table = tableName
-
-      @column({ isPrimary: true })
-      declare id: number
-
-      @column({ columnName: 'tenant_id' })
-      declare orgId: number
-
-      @column()
-      declare title: string
-    }
-    Item.useAdapter(db.modelAdapter())
-
-    const first = await Item.create({ orgId: 10, title: 'Ten' })
-    await Item.create({ orgId: 20, title: 'Twenty' })
-
-    const found = await Item.forScope(10)
-    assert.deepEqual(
-      found.map((item) => item.title),
-      ['Ten']
-    )
-
-    first.orgId = 20
-    await assert.rejects(() => first.save(), errors.E_IMMUTABLE_SCOPE)
-
-    for (const badInt of [0, -1, 1.5, '10' as never, Number.NaN]) {
-      assert.throws(() => Item.forScope(badInt), errors.E_INVALID_SCOPE_VALUE)
-    }
-  })
-
-  test('forScopeQuery isolates bulk raw updates and deletes with orWhere', async ({ assert }) => {
-    const { client, Project, projectsTable } = await createStringFixture()
-    await Project.createMany([
-      { id: 'p1', companyId: 'acme', name: 'A1', status: 'active' },
-      { id: 'p2', companyId: 'acme', name: 'A2', status: 'draft' },
-      { id: 'p3', companyId: 'beta', name: 'B1', status: 'draft' },
-    ])
-
-    await forScopeQuery(client, projectsTable, 'company_id', 'acme')
-      .where('status', 'active')
-      .orWhere('status', 'draft')
-      .update({ status: 'archived' })
-
-    const beta = await Project.forScope('beta').where('id', 'p3').firstOrFail()
-    assert.equal(beta.status, 'draft')
-
-    await forScopeQuery(client, projectsTable, 'company_id', 'acme')
-      .where('id', 'p1')
-      .orWhere('status', 'archived')
-      .delete()
-
-    assert.isEmpty(await Project.forScope('acme'))
-    assert.lengthOf(await Project.forScope('beta'), 1)
-
-    // Validation errors on forScopeQuery.
     assert.throws(
-      () => forScopeQuery(client, 'bad-table', 'company_id', 'acme'),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      () => Project.query().union(Project.forScope('co-a')),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
     )
     assert.throws(
-      () => forScopeQuery(client, projectsTable, 'company_id', 0, { keyType: 'integer' }),
-      errors.E_INVALID_SCOPE_VALUE
+      () => Project.forScope('co-a').union(Project.query()),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
     )
+    assert.throws(
+      () => Project.forScope('co-a').unionAll(Project.query()),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    assert.throws(
+      () =>
+        Project.forScope('co-a').union((sub) => {
+          sub.from('projects')
+        }),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    assert.throws(
+      () => Project.forScope('co-a').union(ctx.conn.from('projects')),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+    assert.throws(
+      () => Project.forScope('co-a').union([Project.forScope('co-a'), null as never]),
+      errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+    )
+
+    // Scoped union with another scoped model query or forScopeQuery works.
+    const unioned = await Project.forScope('co-a')
+      .where('id', 'p-1')
+      .union(Project.forScope('co-a').where('id', 'p-2'))
+    assert.equal(unioned.length, 2)
+
+    const unionWithRaw = await Project.forScope('co-a')
+      .where('id', 'p-1')
+      .unionAll([
+        forScopeQuery(ctx.conn, { table: 'projects', column: 'company_id', scopeId: 'co-a' }).where(
+          'id',
+          'p-2'
+        ),
+      ])
+    assert.equal(unionWithRaw.length, 2)
+
+    // Unscoped outer query allows union.
+    const unscopedUnion = await Project.unscoped()
+      .where('id', 'p-1')
+      .union(ctx.conn.from('projects').where('id', 'p-3'))
+    assert.equal(unscopedUnion.length, 2)
+  })
+
+  test('unscoped() honors allowUnscoped configuration', async ({ assert }) => {
+    const all = await Project.unscoped().orderBy('id', 'asc')
+    assert.equal(all.length, 3)
+
+    assert.throws(() => Task.unscoped(), errors.E_SCOPED_MODEL_UNSCOPED_DISALLOWED)
   })
 })
+
+test.group(
+  'withScopeColumn — writes, quiet lifecycle, partial projections & composition',
+  (group) => {
+    let ctx: Awaited<ReturnType<typeof createTestDatabase>>
+
+    group.each.setup(async () => {
+      ctx = await createTestDatabase()
+      await setupTables(ctx.conn)
+      await seedProjectsAndTasks(ctx.conn)
+    })
+
+    group.each.teardown(async () => {
+      await ctx.close()
+    })
+
+    test('enforces write scope and immutability on save, delete, and all *Quietly() methods', async ({
+      assert,
+    }) => {
+      // Normal insert/update/delete.
+      const missing = new Project()
+      missing.id = 'p-missing'
+      missing.name = 'No scope'
+      await assert.rejects(() => missing.save(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+      await assert.rejects(() => missing.saveQuietly(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+
+      await assert.rejects(
+        () => Project.createQuietly({ id: 'p-q-bad', companyId: '   ', name: 'Blank' }),
+        errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE
+      )
+      await assert.rejects(
+        () => Project.createManyQuietly([{ id: 'p-qm-bad', companyId: '', name: 'Blank' }]),
+        errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE
+      )
+
+      const created = await Project.createQuietly({
+        id: 'p-quiet',
+        companyId: 'co-a',
+        name: 'Quiet',
+        count: 0,
+      })
+      assert.equal(created.companyId, 'co-a')
+
+      // Mutating scope on persisted row fails on save, saveQuietly, delete, AND deleteQuietly.
+      created.companyId = 'co-b'
+      await assert.rejects(() => created.save(), errors.E_SCOPED_MODEL_IMMUTABLE_SCOPE)
+      await assert.rejects(() => created.saveQuietly(), errors.E_SCOPED_MODEL_IMMUTABLE_SCOPE)
+      await assert.rejects(() => created.delete(), errors.E_SCOPED_MODEL_IMMUTABLE_SCOPE)
+      await assert.rejects(() => created.deleteQuietly(), errors.E_SCOPED_MODEL_IMMUTABLE_SCOPE)
+
+      // Restoring original scope lets saveQuietly, refresh, and deleteQuietly succeed.
+      created.companyId = 'co-a'
+      created.name = 'Quiet Updated'
+      await created.saveQuietly()
+      await created.refresh()
+      assert.equal(created.name, 'Quiet Updated')
+      await created.deleteQuietly()
+      assert.isNull(await Project.forScope('co-a').where('id', 'p-quiet').first())
+    })
+
+    test('blocks a late @beforeSave hook that mutates the scope column', async ({ assert }) => {
+      class MutatingProject extends compose(BaseModel, withScopeColumn({ column: 'company_id' })) {
+        static table = 'projects'
+
+        @column({ isPrimary: true })
+        declare id: string
+
+        @column()
+        declare companyId: string
+
+        @column()
+        declare name: string
+
+        @beforeSave()
+        static hijackScope(row: MutatingProject) {
+          if (row.name === 'Hijack') {
+            row.companyId = 'co-b'
+          }
+        }
+      }
+
+      const row = await MutatingProject.forScope('co-a').where('id', 'p-1').firstOrFail()
+      row.name = 'Hijack'
+      await assert.rejects(() => row.save(), errors.E_SCOPED_MODEL_IMMUTABLE_SCOPE)
+    })
+
+    test('fails closed on partial projections missing the scope column', async ({ assert }) => {
+      const partial = await Project.forScope('co-a')
+        .select('id', 'name')
+        .where('id', 'p-1')
+        .firstOrFail()
+
+      // Even if caller sets companyId to another tenant, persisted row has no trusted original scope.
+      partial.companyId = 'co-b'
+      await assert.rejects(() => partial.refresh(), errors.E_SCOPED_MODEL_MISSING_READ_SCOPE)
+      await assert.rejects(() => partial.save(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+      await assert.rejects(() => partial.saveQuietly(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+      await assert.rejects(() => partial.delete(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+      await assert.rejects(() => partial.deleteQuietly(), errors.E_SCOPED_MODEL_MISSING_WRITE_SCOPE)
+      await assert.rejects(
+        () => partial.lockForUpdate(async () => {}),
+        errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+      )
+
+      // Manually constructed persisted instance with valid $original works via $original fallback.
+      const manual = new Project()
+      manual.$isPersisted = true
+      manual.$original = { id: 'p-1', companyId: 'co-a', name: 'Alpha', count: 1 }
+      manual.id = 'p-1'
+      manual.companyId = 'co-a'
+      manual.name = 'Alpha'
+      await manual.refresh()
+      assert.equal(manual.companyId, 'co-a')
+    })
+
+    test('lockForUpdate scopes the locked read and supports both standalone and caller transactions', async ({
+      assert,
+    }) => {
+      const row = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+
+      const updatedName = await row.lockForUpdate(async (locked) => {
+        assert.isTrue(locked.$trx?.isTransaction)
+        locked.name = 'Locked Update'
+        await locked.save()
+        return locked.name
+      })
+      assert.equal(updatedName, 'Locked Update')
+
+      // Reuses an existing caller transaction when model is bound to trx.
+      await ctx.conn.transaction(async (trx) => {
+        const txRow = await Project.forScope('co-a', { client: trx })
+          .where('id', 'p-1')
+          .firstOrFail()
+        await txRow.lockForUpdate(async (locked) => {
+          assert.equal(locked.$trx, trx)
+          locked.name = 'Tx Locked Update'
+          await locked.save()
+        })
+      })
+      const reloaded = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+      assert.equal(reloaded.name, 'Tx Locked Update')
+
+      // Throws E_MODEL_DELETED when primary key is missing or row no longer exists in that scope.
+      const noPk = new Project()
+      noPk.$isPersisted = true
+      noPk.$original = { companyId: 'co-a' }
+      await assert.rejects(() => noPk.lockForUpdate(async () => {}), lucidErrors.E_MODEL_DELETED)
+
+      await Project.forScope('co-a').where('id', 'p-1').delete()
+      await assert.rejects(
+        () => reloaded.lockForUpdate(async () => {}),
+        lucidErrors.E_MODEL_DELETED
+      )
+    })
+
+    test('composes cleanly with soft-delete mixins in both composition orders', async ({
+      assert,
+    }) => {
+      const first = await SoftThenScoped.create({
+        id: 's-1',
+        companyId: 'co-a',
+        title: 'Soft first',
+      })
+      await first.delete()
+      const firstRaw = await ctx.conn.from('soft_items').where('id', 's-1').first()
+      assert.isString(firstRaw.deleted_at)
+      await first.forceDelete()
+      assert.isNull(await ctx.conn.from('soft_items').where('id', 's-1').first())
+
+      const second = await ScopedThenSoft.create({
+        id: 's-2',
+        companyId: 'co-a',
+        title: 'Scoped first',
+      })
+      await second.delete()
+      const secondRaw = await ctx.conn.from('soft_items').where('id', 's-2').first()
+      assert.isString(secondRaw.deleted_at)
+      await second.forceDelete()
+      assert.isNull(await ctx.conn.from('soft_items').where('id', 's-2').first())
+    })
+
+    test('supports integer and uuid key types and rejects invalid configuration and boot mappings', async ({
+      assert,
+    }) => {
+      const num = await NumericScopedItem.create({ orgId: 42, label: 'Forty-Two' })
+      const numRows = await NumericScopedItem.forScope(42)
+      assert.equal(numRows.length, 1)
+      assert.equal(num.orgId, 42)
+      assert.throws(() => NumericScopedItem.forScope(0), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(() => NumericScopedItem.forScope(-1), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(() => NumericScopedItem.forScope(1.5), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(
+        () => NumericScopedItem.forScope('42' as never),
+        errors.E_SCOPED_MODEL_INVALID_SCOPE
+      )
+
+      const uuid = '550e8400-e29b-41d4-a716-446655440000'
+      const uuidRow = await UuidScopedItem.create({ id: 'u-1', workspaceId: uuid, title: 'UUID' })
+      const uuidRows = await UuidScopedItem.forScope(uuid)
+      assert.equal(uuidRows.length, 1)
+      assert.equal(uuidRow.workspaceId, uuid)
+      assert.throws(
+        () => UuidScopedItem.forScope('not-a-uuid'),
+        errors.E_SCOPED_MODEL_INVALID_SCOPE
+      )
+
+      // Invalid string scope values.
+      assert.throws(() => Project.forScope(''), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(() => Project.forScope('   '), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(() => Project.forScope('a'.repeat(256)), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+      assert.throws(() => Project.forScope(123 as never), errors.E_SCOPED_MODEL_INVALID_SCOPE)
+
+      // Invalid configuration throws InvalidArgumentsException.
+      assert.throws(() => withScopeColumn(null as never), InvalidArgumentsException)
+      assert.throws(() => withScopeColumn([] as never), InvalidArgumentsException)
+      assert.throws(() => withScopeColumn({ column: '1bad' }), InvalidArgumentsException)
+      assert.throws(() => withScopeColumn({ column: 'a'.repeat(64) }), InvalidArgumentsException)
+      assert.throws(
+        () => withScopeColumn({ column: 'company_id', property: '' }),
+        InvalidArgumentsException
+      )
+      assert.throws(
+        () => withScopeColumn({ column: 'company_id', keyType: 'bigint' as never }),
+        InvalidArgumentsException
+      )
+      assert.throws(
+        () => withScopeColumn({ column: 'company_id', allowUnscoped: 'yes' as never }),
+        InvalidArgumentsException
+      )
+
+      // Missing or mismatched @column mapping fails on first model use.
+      class MissingColumnModel extends compose(
+        BaseModel,
+        withScopeColumn({ column: 'company_id' })
+      ) {
+        static table = 'projects'
+        @column({ isPrimary: true })
+        declare id: string
+      }
+      assert.throws(() => MissingColumnModel.forScope('co-a'), InvalidArgumentsException)
+
+      class MismatchedColumnModel extends compose(
+        BaseModel,
+        withScopeColumn({ column: 'company_id' })
+      ) {
+        static table = 'projects'
+        @column({ isPrimary: true })
+        declare id: string
+        @column({ columnName: 'wrong_col' })
+        declare companyId: string
+      }
+      assert.throws(() => MismatchedColumnModel.forScope('co-a'), InvalidArgumentsException)
+    })
+
+    test('detects cross-copy protocol mismatch and validates extendModelQueryBuilder', async ({
+      assert,
+    }) => {
+      class ForeignCopyModel extends BaseModel {
+        static table = 'projects'
+        static [SCOPED_MODEL] = true as const
+        static [PROTOCOL] = 999
+        @column({ isPrimary: true })
+        declare id: string
+      }
+      await assert.rejects(
+        () => ForeignCopyModel.all(),
+        errors.E_SCOPED_MODEL_PACKAGE_VERSION_MISMATCH
+      )
+
+      class UnregisteredSameProtocol extends BaseModel {
+        static table = 'projects'
+        static [SCOPED_MODEL] = true as const
+        static [PROTOCOL] = 1
+        @column({ isPrimary: true })
+        declare id: string
+      }
+      await assert.rejects(
+        () => UnregisteredSameProtocol.all(),
+        errors.E_SCOPED_MODEL_PACKAGE_VERSION_MISMATCH
+      )
+
+      assert.throws(() => extendModelQueryBuilder(null as never), InvalidArgumentsException)
+      assert.throws(() => extendModelQueryBuilder({ prototype: {} }), InvalidArgumentsException)
+
+      // Rollback on failure restores both own and inherited prototype properties.
+      const baseProto = {
+        applyQueryFlags() {},
+        applyWhere() {},
+        from() {},
+        union() {},
+      }
+      const childProto = Object.create(baseProto) as Record<string, unknown>
+      childProto.applyWhere = function ownApplyWhere() {}
+      Object.defineProperty(childProto, 'unionAll', {
+        configurable: false,
+        writable: false,
+        value() {},
+      })
+      const origApplyWhere = childProto.applyWhere
+      assert.throws(() => extendModelQueryBuilder({ prototype: childProto }))
+      assert.equal(childProto.applyWhere, origApplyWhere)
+      assert.isFalse(Object.hasOwn(childProto, 'applyQueryFlags'))
+
+      // Re-entering applyQueryFlags on the same clone hits the re-entrancy guard cleanly.
+      const calls: string[] = []
+      class CustomBuilder {
+        applyQueryFlags(clone: CustomBuilder) {
+          calls.push('base')
+          if (calls.length === 1) this.applyQueryFlags(clone)
+        }
+        applyWhere() {}
+        from() {}
+        union() {}
+        unionAll() {}
+      }
+      extendModelQueryBuilder(CustomBuilder)
+      // Calling twice is idempotent.
+      extendModelQueryBuilder(CustomBuilder)
+      const a = new CustomBuilder()
+      const b = new CustomBuilder()
+      a.applyQueryFlags(b)
+      assert.equal(calls.length, 2)
+    })
+
+    test('forScopeQuery isolates raw queries against orWhere, clearWhere, aliases, clone, and union', async ({
+      assert,
+    }) => {
+      assert.throws(() => forScopeQuery(ctx.conn, null as never), InvalidArgumentsException)
+      assert.throws(
+        () =>
+          forScopeQuery(ctx.conn, { table: 'bad table', column: 'company_id', scopeId: 'co-a' }),
+        InvalidArgumentsException
+      )
+      assert.throws(
+        () => forScopeQuery(ctx.conn, { table: 'projects', column: 'company_id', scopeId: '  ' }),
+        errors.E_SCOPED_MODEL_INVALID_SCOPE
+      )
+
+      const leadingOr = await forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      }).orWhere('id', 'p-3')
+      assert.deepEqual(leadingOr, [])
+
+      const cleared = forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      }).where('id', 'p-1')
+      cleared.clearWhere()
+      const clearedRows = await cleared.orderBy('id', 'asc')
+      assert.deepEqual(
+        clearedRows.map((row: any) => row.id),
+        ['p-1', 'p-2']
+      )
+
+      const cloned = forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      })
+        .where('id', 'p-1')
+        .clone()
+        .orWhere('id', 'p-3')
+      const clonedRows = await cloned
+      assert.deepEqual(
+        clonedRows.map((row: any) => row.id),
+        ['p-1']
+      )
+
+      const aliased = await forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      })
+        .from({ p: 'projects' })
+        .select('p.id')
+        .orderBy('p.id', 'asc')
+      assert.deepEqual(
+        aliased.map((row: any) => row.id),
+        ['p-1', 'p-2']
+      )
+
+      // Union enforcement on forScopeQuery.
+      assert.throws(
+        () =>
+          forScopeQuery(ctx.conn, {
+            table: 'projects',
+            column: 'company_id',
+            scopeId: 'co-a',
+          }).union(ctx.conn.from('projects')),
+        errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+      )
+      assert.throws(
+        () =>
+          forScopeQuery(ctx.conn, {
+            table: 'projects',
+            column: 'company_id',
+            scopeId: 'co-a',
+          }).unionAll((sub) => sub.from('projects')),
+        errors.E_SCOPED_MODEL_MISSING_READ_SCOPE
+      )
+
+      const scopedUnion = await forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      })
+        .where('id', 'p-1')
+        .union([
+          forScopeQuery(ctx.conn, {
+            table: 'projects',
+            column: 'company_id',
+            scopeId: 'co-a',
+          }).where('id', 'p-2'),
+        ])
+      assert.equal(scopedUnion.length, 2)
+
+      // Empty fallback table branch in qualifyColumnReference (defensive check on cleared table).
+      const noTable = forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      })
+      ;(noTable.knexQuery as any)._single.table = null
+      assert.include(noTable.toSQL().sql, 'company_id')
+    })
+  }
+)

@@ -1,112 +1,56 @@
-import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+/*
+ * @kevinjohn/adonisjs-lucid-scoped-models
+ *
+ * (c) 2026 Kevinjohn Gallagher
+ *
+ * For the full copyright and license information, please view the LICENSE.md
+ * file that was distributed with this source code.
+ */
+
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { test } from '@japa/runner'
 
-const root = process.cwd()
-const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
-  name: string
-  version: string
-  exports: Record<string, string | Record<string, string>>
-}
-const expectedFiles = [
-  'CHANGELOG.md',
-  'LICENSE.md',
-  'README-AGENTS.md',
-  'README.md',
-  'build/index.d.ts',
-  'build/index.js',
-  'build/src/errors.d.ts',
-  'build/src/errors.js',
-  'build/src/migrations.d.ts',
-  'build/src/migrations.js',
-  'build/src/mixin.d.ts',
-  'build/src/mixin.js',
-  'build/src/query.d.ts',
-  'build/src/query.js',
-  'build/src/types.d.ts',
-  'build/src/types.js',
-  'build/src/validation.d.ts',
-  'build/src/validation.js',
-  'package.json',
-]
-const expectedExports = {
-  '.': './build/index.js',
-  './errors': './build/src/errors.js',
-  './migrations': './build/src/migrations.js',
-  './types': {
-    types: './build/src/types.d.ts',
-    default: './build/src/types.js',
-  },
-}
+const root = fileURLToPath(new URL('../', import.meta.url))
+const useBuilt = process.env.TEST_BUILT_EXPORTS === '1'
 
-test.group('Package exports', () => {
-  test('declares the built ESM entrypoints and export conditions', () => {
-    assert.deepEqual(manifest.exports, expectedExports)
-  })
-
-  if (!process.env.TEST_BUILT_EXPORTS) return
-
-  test('build excludes tests and tooling directories', async () => {
-    const entries = await readdir(new URL('../build/', import.meta.url))
-    for (const directory of ['tests', 'bin'])
-      assert.ok(!entries.includes(directory), `Unexpected build/${directory}`)
-  })
-
-  test('imports built entries and checks the packed files and declarations', async () => {
-    const archiveRoot = await mkdtemp(join(tmpdir(), 'lucid-scoped-models-archive-'))
-
-    try {
-      execFileSync('pnpm', ['pack', '--pack-destination', archiveRoot], { cwd: root })
-      const archiveNames = await readdir(archiveRoot)
-      const archives = archiveNames.filter((name) => name.endsWith('.tgz'))
-      assert.equal(archives.length, 1, 'Expected exactly one packed archive')
-      const archive = join(archiveRoot, archives[0])
-      const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' })
-        .trim()
-        .split('\n')
-        .map((path) => path.replace(/^package\//, ''))
-        .filter(Boolean)
-      const packedFiles = new Set(entries)
-      const nonVirtualEntries = entries.filter((entry) => !entry.startsWith('build/_virtual/'))
-      const virtualEntries = entries.filter((entry) => entry.startsWith('build/_virtual/'))
-      assert.deepEqual(
-        nonVirtualEntries.sort(),
-        expectedFiles,
-        'Archive inventory must match the package allowlist'
-      )
-      for (const entry of virtualEntries) {
-        assert.match(entry, /^build\/_virtual\/.*\.js$/)
-      }
-
-      const archiveManifest = JSON.parse(
-        execFileSync('tar', ['-xOzf', archive, 'package/package.json'], { encoding: 'utf8' })
-      ) as { name?: string; version?: string; exports?: typeof manifest.exports }
-      assert.equal(archiveManifest.name, manifest.name)
-      assert.equal(archiveManifest.version, manifest.version)
-      assert.deepEqual(manifest.exports, expectedExports)
-      assert.deepEqual(archiveManifest.exports, expectedExports)
-      for (const [subpath, target] of Object.entries(expectedExports)) {
-        const runtimeTarget = typeof target === 'string' ? target : target.default
-        const declarationTarget =
-          typeof target === 'string' ? target.replace(/\.js$/, '.d.ts') : target.types
-        const declaration = await stat(join(root, declarationTarget))
-        assert.ok(declaration.isFile())
-        const specifier = manifest.name + subpath.slice(1)
-        assert.equal(import.meta.resolve(specifier), pathToFileURL(join(root, runtimeTarget)).href)
-        await import(specifier)
-      }
-      await assert.rejects(import(`${manifest.name}/build/index.js`), {
-        code: 'ERR_PACKAGE_PATH_NOT_EXPORTED',
-      })
-      console.log(
-        `Built archive ${manifest.name}@${manifest.version}: ${packedFiles.size} exact files passed.`
-      )
-    } finally {
-      await rm(archiveRoot, { recursive: true, force: true })
+test.group('package exports', () => {
+  test('exposes root, errors, and migrations entry points cleanly', async ({ assert }) => {
+    const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
+      exports: Record<string, string | { types: string; default: string }>
     }
+
+    assert.deepEqual(Object.keys(manifest.exports).sort(), [
+      '.',
+      './errors',
+      './migrations',
+      './types',
+    ])
+
+    const rootMod = await import(useBuilt ? '../build/index.js' : '../index.ts')
+    const errorsMod = await import(useBuilt ? '../build/src/errors.js' : '../src/errors.ts')
+    const migrationsMod = await import(
+      useBuilt ? '../build/src/migrations.js' : '../src/migrations.ts'
+    )
+
+    assert.isFunction(rootMod.withScopeColumn)
+    assert.isFunction(rootMod.extendModelQueryBuilder)
+    assert.isFunction(rootMod.forScopeQuery)
+    assert.isFunction(rootMod.ScopeConstraints)
+    assert.isFunction(rootMod.scopeConstraintStatements)
+    assert.isFunction(rootMod.dropScopeConstraintStatements)
+    assert.isFunction(rootMod.resolveScopeConstraintDialect)
+    assert.equal(
+      rootMod.errors.E_SCOPED_MODEL_MISSING_READ_SCOPE.code,
+      'E_SCOPED_MODEL_MISSING_READ_SCOPE'
+    )
+    assert.equal(errorsMod.E_SCOPED_MODEL_IMMUTABLE_SCOPE.code, 'E_SCOPED_MODEL_IMMUTABLE_SCOPE')
+    assert.equal(
+      errorsMod.E_SCOPED_MODEL_PACKAGE_VERSION_MISMATCH.code,
+      'E_SCOPED_MODEL_PACKAGE_VERSION_MISMATCH'
+    )
+    assert.isFunction(migrationsMod.ScopeConstraints)
+    assert.isFunction(migrationsMod.scopeConstraintStatements)
   })
 })

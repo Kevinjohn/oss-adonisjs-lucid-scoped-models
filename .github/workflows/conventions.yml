@@ -1,0 +1,20 @@
+name: Conventions
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conventions-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  conventions:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    uses: Kevinjohn/oss-adonisjs-code-conventions/.github/workflows/verify.yml@a86780b2d60e16f902fb3891c608e07de869cb39

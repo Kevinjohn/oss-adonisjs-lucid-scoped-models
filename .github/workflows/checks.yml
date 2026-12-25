@@ -31,8 +31,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm test:built-exports
-      - run: pnpm docs:check
-      - run: pnpm docs:api
+      - run: pnpm test:consumer
 
   postgres:
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)

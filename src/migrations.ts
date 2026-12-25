@@ -1,10 +1,21 @@
+/*
+ * @kevinjohn/adonisjs-lucid-scoped-models
+ *
+ * (c) 2026 Kevinjohn Gallagher
+ *
+ * For the full copyright and license information, please view the LICENSE.md
+ * file that was distributed with this source code.
+ */
+
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import type { QueryClientContract } from '@adonisjs/lucid/types/database'
-import {
-  InvalidScopeConfigurationException,
-  UnsupportedScopeGuardDialectException,
-} from './errors.ts'
-import type { GuardScopeOptions, ScopeGuardDialect, ScopeReference } from './types.ts'
-import { requireSqlIdentifier } from './validation.ts'
+import { E_SCOPED_MODEL_UNSUPPORTED_DIALECT } from './errors.ts'
+import type {
+  ScopeConstraintDialect,
+  ScopeConstraintOptions,
+  ScopeConstraintReference,
+} from './types.ts'
+import { boundedSqlIdentifier, requireSqlIdentifier } from './validation.ts'
 
 interface NormalizedReference {
   column: string
@@ -12,35 +23,38 @@ interface NormalizedReference {
   referencedColumn: string
 }
 
-interface NormalizedGuardOptions {
+interface NormalizedConstraintOptions {
   table: string
   scopeColumn: string
+  schema?: string
   references: NormalizedReference[]
   immutable: boolean
 }
 
-function normalizeGuardOptions(options: GuardScopeOptions): NormalizedGuardOptions {
+function normalizeConstraintOptions(options: ScopeConstraintOptions): NormalizedConstraintOptions {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new InvalidScopeConfigurationException('guardScope options must be an object')
+    throw new InvalidArgumentsException('scope constraint options must be an object')
   }
   const table = requireSqlIdentifier('table', options.table)
   const scopeColumn = requireSqlIdentifier('scopeColumn', options.scopeColumn)
+  const schema =
+    options.schema === undefined ? undefined : requireSqlIdentifier('schema', options.schema)
   if (options.immutable !== undefined && typeof options.immutable !== 'boolean') {
-    throw new InvalidScopeConfigurationException('immutable must be a boolean')
+    throw new InvalidArgumentsException('immutable must be a boolean')
   }
   const immutable = options.immutable ?? true
   if (options.references !== undefined && !Array.isArray(options.references)) {
-    throw new InvalidScopeConfigurationException('references must be an array')
+    throw new InvalidArgumentsException('references must be an array')
   }
   const seenColumns = new Set<string>()
   const references: NormalizedReference[] = []
-  for (const reference of options.references ?? ([] as readonly ScopeReference[])) {
+  for (const reference of options.references ?? ([] as readonly ScopeConstraintReference[])) {
     if (typeof reference !== 'object' || reference === null || Array.isArray(reference)) {
-      throw new InvalidScopeConfigurationException('each scope reference must be an object')
+      throw new InvalidArgumentsException('each scope reference must be an object')
     }
     const column = requireSqlIdentifier('reference.column', reference.column)
     if (seenColumns.has(column)) {
-      throw new InvalidScopeConfigurationException(`duplicate scope reference column: ${column}`)
+      throw new InvalidArgumentsException(`duplicate scope reference column: ${column}`)
     }
     seenColumns.add(column)
     const targetTable = requireSqlIdentifier('reference.table', reference.table)
@@ -50,39 +64,87 @@ function normalizeGuardOptions(options: GuardScopeOptions): NormalizedGuardOptio
         : requireSqlIdentifier('reference.referencedColumn', reference.referencedColumn)
     references.push({ column, table: targetTable, referencedColumn })
   }
-  return { table, scopeColumn, references, immutable }
+  return { table, scopeColumn, schema, references, immutable }
 }
 
 function quote(identifier: string): string {
   return `"${identifier}"`
 }
 
-/**
- * Resolves a Lucid client dialect name to a supported scope-guard SQL dialect.
- * Throws `E_UNSUPPORTED_SCOPE_GUARD_DIALECT` for unsupported dialects.
- */
-export function resolveScopeGuardDialect(dialectName: string): ScopeGuardDialect {
-  if (dialectName === 'better-sqlite3' || dialectName === 'sqlite3') return 'sqlite'
-  if (dialectName === 'postgres' || dialectName === 'pg') return 'pg'
-  throw new UnsupportedScopeGuardDialectException(dialectName)
+function qualify(schema: string | undefined, identifier: string): string {
+  return schema ? `${quote(schema)}.${quote(identifier)}` : quote(identifier)
+}
+
+function sqliteTriggerName(table: string, kind: string, column: string): string {
+  return boundedSqlIdentifier(`sm_${table}_${kind}_${column}`, ['sqlite', table, kind, column])
+}
+
+function pgTriggerNames(
+  schema: string | undefined,
+  table: string,
+  order: '0' | '1',
+  kind: string,
+  column: string
+): { trigger: string; fn: string } {
+  const scopeParts = ['pg', schema ?? '', table, kind, column]
+  const trigger = boundedSqlIdentifier(`a${order}_${table}_${kind}_${column}`, scopeParts)
+  const fn = boundedSqlIdentifier(`a${order}_${table}_${kind}_${column}`, scopeParts, '_fn')
+  return { trigger, fn }
 }
 
 /**
- * Builds the SQL DDL statements that install same-scope foreign-key triggers and scope-column
+ * Resolves a Lucid client dialect name to a supported scope-constraint SQL dialect.
+ * Throws `E_SCOPED_MODEL_UNSUPPORTED_DIALECT` for unsupported dialects.
+ *
+ * @example
+ * ```ts
+ * import { resolveScopeConstraintDialect } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
+ *
+ * const dialect = resolveScopeConstraintDialect(db.dialect.name)
+ * ```
+ */
+export function resolveScopeConstraintDialect(dialectName: string): ScopeConstraintDialect {
+  if (dialectName === 'better-sqlite3' || dialectName === 'sqlite3') return 'sqlite'
+  if (dialectName === 'postgres' || dialectName === 'pg') return 'pg'
+  throw new E_SCOPED_MODEL_UNSUPPORTED_DIALECT(dialectName)
+}
+
+/**
+ * Builds idempotent SQL DDL statements that install same-scope reference triggers and scope-column
  * immutability triggers on `options.table` for `dialect`.
  *
- * - On SQLite, same-timing triggers fire newest-first, so the immutability trigger is created last
- *   and reports scope changes directly.
- * - On PostgreSQL, same-timing triggers fire in alphabetical order, so the immutability trigger
- *   uses a `0_immutable` prefix and fires before `1_scope` reference checks.
+ * - Every generated trigger and function identifier is deterministically hashed and bounded to
+ *   63 characters so PostgreSQL `NAMEDATALEN` truncation and cross-table SQLite name collisions
+ *   cannot occur.
+ * - On SQLite, same-timing triggers fire newest-first, so the immutability trigger is created last.
+ * - On PostgreSQL, same-timing triggers fire alphabetically, so the immutability trigger uses an
+ *   `a0_` prefix and fires before `a1_` reference checks.
+ * - Child triggers validate child `INSERT`/`UPDATE` writes going forward; pair with `immutable: true`
+ *   on parent tables and composite foreign keys (`FOREIGN KEY (scope_column, ref_column)`) when
+ *   parent-delete or concurrent-delete integrity is also required.
+ *
+ * @example
+ * ```ts
+ * import { scopeConstraintStatements } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
+ *
+ * const statements = scopeConstraintStatements('pg', {
+ *   table: 'tasks',
+ *   scopeColumn: 'company_id',
+ *   references: [{ column: 'project_id', table: 'projects' }],
+ * })
+ * ```
  */
-export function guardScopeStatements(
-  dialect: ScopeGuardDialect,
-  options: GuardScopeOptions
+export function scopeConstraintStatements(
+  dialect: ScopeConstraintDialect,
+  options: ScopeConstraintOptions
 ): string[] {
-  const { table, scopeColumn, references, immutable } = normalizeGuardOptions(options)
+  const { table, scopeColumn, schema, references, immutable } = normalizeConstraintOptions(options)
+  if (dialect === 'sqlite' && schema !== undefined) {
+    throw new InvalidArgumentsException('schema option is only supported for PostgreSQL')
+  }
+
   const statements: string[] = []
-  const qTable = quote(table)
+  const qTable = qualify(schema, table)
   const qScope = quote(scopeColumn)
 
   if (dialect === 'sqlite') {
@@ -90,17 +152,23 @@ export function guardScopeStatements(
       const qCol = quote(ref.column)
       const qTarget = quote(ref.table)
       const qRefCol = quote(ref.referencedColumn)
+      const insertTrigger = quote(sqliteTriggerName(table, 'ref_ins', ref.column))
+      const updateTrigger = quote(sqliteTriggerName(table, 'ref_upd', ref.column))
       const existsClause = `NEW.${qCol} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${qTarget} WHERE ${qRefCol} = NEW.${qCol} AND ${qScope} = NEW.${qScope})`
+      statements.push(`DROP TRIGGER IF EXISTS ${insertTrigger}`)
       statements.push(
-        `CREATE TRIGGER ${quote(`${table}_${ref.column}_scope_insert`)} BEFORE INSERT ON ${qTable} WHEN ${existsClause} BEGIN SELECT RAISE(ABORT, 'cross-scope reference on ${table}.${ref.column}'); END`
+        `CREATE TRIGGER ${insertTrigger} BEFORE INSERT ON ${qTable} WHEN ${existsClause} BEGIN SELECT RAISE(ABORT, 'cross-scope reference on ${table}.${ref.column}'); END`
       )
+      statements.push(`DROP TRIGGER IF EXISTS ${updateTrigger}`)
       statements.push(
-        `CREATE TRIGGER ${quote(`${table}_${ref.column}_scope_update`)} BEFORE UPDATE OF ${qCol}, ${qScope} ON ${qTable} WHEN ${existsClause} BEGIN SELECT RAISE(ABORT, 'cross-scope reference on ${table}.${ref.column}'); END`
+        `CREATE TRIGGER ${updateTrigger} BEFORE UPDATE OF ${qCol}, ${qScope} ON ${qTable} WHEN ${existsClause} BEGIN SELECT RAISE(ABORT, 'cross-scope reference on ${table}.${ref.column}'); END`
       )
     }
     if (immutable) {
+      const immTrigger = quote(sqliteTriggerName(table, 'imm', scopeColumn))
+      statements.push(`DROP TRIGGER IF EXISTS ${immTrigger}`)
       statements.push(
-        `CREATE TRIGGER ${quote(`${table}_${scopeColumn}_immutable`)} BEFORE UPDATE OF ${qScope} ON ${qTable} WHEN NEW.${qScope} IS NOT OLD.${qScope} BEGIN SELECT RAISE(ABORT, '${table}.${scopeColumn} is immutable'); END`
+        `CREATE TRIGGER ${immTrigger} BEFORE UPDATE OF ${qScope} ON ${qTable} WHEN NEW.${qScope} IS NOT OLD.${qScope} BEGIN SELECT RAISE(ABORT, '${table}.${scopeColumn} is immutable'); END`
       )
     }
     return statements
@@ -108,24 +176,28 @@ export function guardScopeStatements(
 
   if (dialect === 'pg') {
     if (immutable) {
-      const fnName = quote(`${table}_0_immutable_${scopeColumn}_fn`)
-      const triggerName = quote(`${table}_0_immutable_${scopeColumn}`)
+      const names = pgTriggerNames(schema, table, '0', 'imm', scopeColumn)
+      const fnName = qualify(schema, names.fn)
+      const triggerName = quote(names.trigger)
       statements.push(
-        `CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.${qScope} IS DISTINCT FROM OLD.${qScope} THEN RAISE EXCEPTION '${table}.${scopeColumn} is immutable' USING ERRCODE = '23514'; END IF; RETURN NEW; END; $$`
+        `CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $scope_fn$ BEGIN IF NEW.${qScope} IS DISTINCT FROM OLD.${qScope} THEN RAISE EXCEPTION '${table}.${scopeColumn} is immutable' USING ERRCODE = '23514'; END IF; RETURN NEW; END; $scope_fn$`
       )
+      statements.push(`DROP TRIGGER IF EXISTS ${triggerName} ON ${qTable}`)
       statements.push(
         `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF ${qScope} ON ${qTable} FOR EACH ROW EXECUTE FUNCTION ${fnName}()`
       )
     }
     for (const ref of references) {
       const qCol = quote(ref.column)
-      const qTarget = quote(ref.table)
+      const qTarget = qualify(schema, ref.table)
       const qRefCol = quote(ref.referencedColumn)
-      const fnName = quote(`${table}_1_scope_${ref.column}_fn`)
-      const triggerName = quote(`${table}_1_scope_${ref.column}`)
+      const names = pgTriggerNames(schema, table, '1', 'ref', ref.column)
+      const fnName = qualify(schema, names.fn)
+      const triggerName = quote(names.trigger)
       statements.push(
-        `CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.${qCol} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${qTarget} WHERE ${qRefCol} = NEW.${qCol} AND ${qScope} = NEW.${qScope}) THEN RAISE EXCEPTION 'cross-scope reference on ${table}.${ref.column}' USING ERRCODE = '23503'; END IF; RETURN NEW; END; $$`
+        `CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger LANGUAGE plpgsql AS $scope_fn$ BEGIN IF NEW.${qCol} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${qTarget} WHERE ${qRefCol} = NEW.${qCol} AND ${qScope} = NEW.${qScope}) THEN RAISE EXCEPTION 'cross-scope reference on ${table}.${ref.column}' USING ERRCODE = '23503'; END IF; RETURN NEW; END; $scope_fn$`
       )
+      statements.push(`DROP TRIGGER IF EXISTS ${triggerName} ON ${qTable}`)
       statements.push(
         `CREATE TRIGGER ${triggerName} BEFORE INSERT OR UPDATE OF ${qCol}, ${qScope} ON ${qTable} FOR EACH ROW EXECUTE FUNCTION ${fnName}()`
       )
@@ -133,63 +205,83 @@ export function guardScopeStatements(
     return statements
   }
 
-  throw new UnsupportedScopeGuardDialectException(String(dialect))
+  throw new E_SCOPED_MODEL_UNSUPPORTED_DIALECT(String(dialect))
 }
 
 /**
  * Builds the SQL DDL statements that remove triggers (and PostgreSQL trigger functions) created by
- * {@link guardScopeStatements}.
+ * {@link scopeConstraintStatements}.
+ *
+ * @example
+ * ```ts
+ * import { dropScopeConstraintStatements } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
+ *
+ * const statements = dropScopeConstraintStatements('pg', {
+ *   table: 'tasks',
+ *   scopeColumn: 'company_id',
+ *   references: [{ column: 'project_id', table: 'projects' }],
+ * })
+ * ```
  */
-export function dropScopeGuardStatements(
-  dialect: ScopeGuardDialect,
-  options: GuardScopeOptions
+export function dropScopeConstraintStatements(
+  dialect: ScopeConstraintDialect,
+  options: ScopeConstraintOptions
 ): string[] {
-  const { table, scopeColumn, references, immutable } = normalizeGuardOptions(options)
+  const { table, scopeColumn, schema, references, immutable } = normalizeConstraintOptions(options)
+  if (dialect === 'sqlite' && schema !== undefined) {
+    throw new InvalidArgumentsException('schema option is only supported for PostgreSQL')
+  }
+
   const statements: string[] = []
-  const qTable = quote(table)
+  const qTable = qualify(schema, table)
 
   if (dialect === 'sqlite') {
     if (immutable) {
-      statements.push(`DROP TRIGGER IF EXISTS ${quote(`${table}_${scopeColumn}_immutable`)}`)
+      statements.push(
+        `DROP TRIGGER IF EXISTS ${quote(sqliteTriggerName(table, 'imm', scopeColumn))}`
+      )
     }
     for (const ref of references) {
-      statements.push(`DROP TRIGGER IF EXISTS ${quote(`${table}_${ref.column}_scope_update`)}`)
-      statements.push(`DROP TRIGGER IF EXISTS ${quote(`${table}_${ref.column}_scope_insert`)}`)
+      statements.push(
+        `DROP TRIGGER IF EXISTS ${quote(sqliteTriggerName(table, 'ref_upd', ref.column))}`
+      )
+      statements.push(
+        `DROP TRIGGER IF EXISTS ${quote(sqliteTriggerName(table, 'ref_ins', ref.column))}`
+      )
     }
     return statements
   }
 
   if (dialect === 'pg') {
     for (const ref of references) {
-      const triggerName = quote(`${table}_1_scope_${ref.column}`)
-      const fnName = quote(`${table}_1_scope_${ref.column}_fn`)
-      statements.push(`DROP TRIGGER IF EXISTS ${triggerName} ON ${qTable}`)
-      statements.push(`DROP FUNCTION IF EXISTS ${fnName}()`)
+      const names = pgTriggerNames(schema, table, '1', 'ref', ref.column)
+      statements.push(`DROP TRIGGER IF EXISTS ${quote(names.trigger)} ON ${qTable}`)
+      statements.push(`DROP FUNCTION IF EXISTS ${qualify(schema, names.fn)}()`)
     }
     if (immutable) {
-      const triggerName = quote(`${table}_0_immutable_${scopeColumn}`)
-      const fnName = quote(`${table}_0_immutable_${scopeColumn}_fn`)
-      statements.push(`DROP TRIGGER IF EXISTS ${triggerName} ON ${qTable}`)
-      statements.push(`DROP FUNCTION IF EXISTS ${fnName}()`)
+      const names = pgTriggerNames(schema, table, '0', 'imm', scopeColumn)
+      statements.push(`DROP TRIGGER IF EXISTS ${quote(names.trigger)} ON ${qTable}`)
+      statements.push(`DROP FUNCTION IF EXISTS ${qualify(schema, names.fn)}()`)
     }
     return statements
   }
 
-  throw new UnsupportedScopeGuardDialectException(String(dialect))
+  throw new E_SCOPED_MODEL_UNSUPPORTED_DIALECT(String(dialect))
 }
 
 /**
- * Installs same-scope reference and scope-immutability triggers on `options.table` using `client`.
+ * Installs and removes database-level scope immutability and same-scope reference triggers
+ * atomically against a Lucid query client.
  *
  * @example
  * ```ts
  * import { BaseSchema } from '@adonisjs/lucid/schema'
- * import { guardScope } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
+ * import { ScopeConstraints } from '@kevinjohn/adonisjs-lucid-scoped-models/migrations'
  *
  * export default class extends BaseSchema {
  *   async up() {
  *     this.defer(async (db) => {
- *       await guardScope(db, {
+ *       await new ScopeConstraints(db).install({
  *         table: 'tasks',
  *         scopeColumn: 'company_id',
  *         references: [{ column: 'project_id', table: 'projects' }],
@@ -199,25 +291,64 @@ export function dropScopeGuardStatements(
  * }
  * ```
  */
-export async function guardScope(
-  client: QueryClientContract,
-  options: GuardScopeOptions
-): Promise<void> {
-  const dialect = resolveScopeGuardDialect(client.dialect.name)
-  for (const sql of guardScopeStatements(dialect, options)) {
-    await client.rawQuery(sql)
-  }
-}
+export class ScopeConstraints {
+  readonly #client: QueryClientContract
 
-/**
- * Drops triggers (and PostgreSQL trigger functions) installed by {@link guardScope}.
- */
-export async function dropScopeGuards(
-  client: QueryClientContract,
-  options: GuardScopeOptions
-): Promise<void> {
-  const dialect = resolveScopeGuardDialect(client.dialect.name)
-  for (const sql of dropScopeGuardStatements(dialect, options)) {
-    await client.rawQuery(sql)
+  constructor(client: QueryClientContract) {
+    if (typeof client !== 'object' || client === null) {
+      throw new InvalidArgumentsException('ScopeConstraints requires a Lucid query client')
+    }
+    this.#client = client
+  }
+
+  /**
+   * Installs same-scope reference and scope-immutability triggers on `options.table` inside a
+   * transaction (reusing the client directly when already inside a transaction).
+   *
+   * @example
+   * ```ts
+   * await new ScopeConstraints(db).install({
+   *   table: 'tasks',
+   *   scopeColumn: 'company_id',
+   *   references: [{ column: 'project_id', table: 'projects' }],
+   * })
+   * ```
+   */
+  async install(options: ScopeConstraintOptions): Promise<void> {
+    const dialect = resolveScopeConstraintDialect(this.#client.dialect.name)
+    const statements = scopeConstraintStatements(dialect, options)
+    await this.#executeAtomic(statements)
+  }
+
+  /**
+   * Drops triggers (and PostgreSQL trigger functions) previously installed by {@link install}.
+   *
+   * @example
+   * ```ts
+   * await new ScopeConstraints(db).drop({
+   *   table: 'tasks',
+   *   scopeColumn: 'company_id',
+   *   references: [{ column: 'project_id', table: 'projects' }],
+   * })
+   * ```
+   */
+  async drop(options: ScopeConstraintOptions): Promise<void> {
+    const dialect = resolveScopeConstraintDialect(this.#client.dialect.name)
+    const statements = dropScopeConstraintStatements(dialect, options)
+    await this.#executeAtomic(statements)
+  }
+
+  async #executeAtomic(statements: readonly string[]): Promise<void> {
+    if (statements.length === 0) return
+    const run = async (client: QueryClientContract): Promise<void> => {
+      for (const sql of statements) {
+        await client.rawQuery(sql)
+      }
+    }
+    if (this.#client.isTransaction) {
+      await run(this.#client)
+      return
+    }
+    await this.#client.transaction(run)
   }
 }

@@ -1,15 +1,17 @@
 # Changelog
 
+All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented in this file.
+
 ## Unreleased
 
 ## 0.1.0 - 2026-12-25
 
-- Add `withScopeColumn` fail-closed Lucid model mixin enforcing explicit scoped reads (`forScope`,
-  `applyScope`, optional `unscoped`), `wrapExisting()` predicate isolation, non-blank write scopes,
-  scope-column immutability on persisted rows, pagination propagation, and `$getQueryFor`
-  defense-in-depth.
-- Add `forScopeQuery` helper for scoped raw Lucid query builder operations.
-- Add SQLite and PostgreSQL schema trigger helpers (`guardScope`, `dropScopeGuards`,
-  `guardScopeStatements`, `dropScopeGuardStatements`, `resolveScopeGuardDialect`) enforcing
-  same-scope foreign-key references and scope-column immutability at the database layer.
-- Export typed exceptions from `.` (`errors`) and `./errors`.
+- Add `withScopeColumn` fail-closed scope mixin for AdonisJS 7 Lucid models with query-builder
+  enforcement (`applyWhere`, `applyQueryFlags`, `from`, `union`, `unionAll`), write/immutability
+  enforcement across `*Quietly()` methods and late hooks, partial-projection safety, scoped
+  `lockForUpdate()`, soft-delete composition safety, and `'string' | 'integer' | 'uuid'` key types.
+- Add `forScopeQuery` hardened raw Lucid database query builder.
+- Add `ScopeConstraints`, `scopeConstraintStatements`, `dropScopeConstraintStatements`, and
+  `resolveScopeConstraintDialect` for idempotent, transactional SQLite and PostgreSQL triggers with
+  deterministic 63-byte-bounded identifiers and optional PostgreSQL `schema` qualification.
+- Add `E_SCOPED_MODEL_*` structured exceptions (`@kevinjohn/adonisjs-lucid-scoped-models/errors`).

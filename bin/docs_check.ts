@@ -1,5 +1,5 @@
 /*
- * @kevinjohn/adonisjs-lucid-checked-columns
+ * @kevinjohn/adonisjs-lucid-scoped-models
  *
  * (c) 2026 Kevinjohn Gallagher
  *

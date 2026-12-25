@@ -1,14 +1,23 @@
+/*
+ * @kevinjohn/adonisjs-lucid-scoped-models
+ *
+ * (c) 2026 Kevinjohn Gallagher
+ *
+ * For the full copyright and license information, please view the LICENSE.md
+ * file that was distributed with this source code.
+ */
+
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import type { NormalizeConstructor } from '@adonisjs/core/types/helpers'
-import type { QueryClientContract } from '@adonisjs/lucid/types/database'
+import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
 import {
   type BaseModel,
   beforeDelete,
-  beforeFetch,
-  beforeFind,
-  beforePaginate,
   beforeSave,
+  ModelQueryBuilder,
   scope,
 } from '@adonisjs/lucid/orm'
+import { errors as lucidErrors } from '@adonisjs/lucid'
 import type {
   LucidModel,
   LucidRow,
@@ -16,13 +25,26 @@ import type {
   ModelQueryBuilderContract,
 } from '@adonisjs/lucid/types/model'
 import {
-  ImmutableScopeException,
-  InvalidScopeConfigurationException,
-  MissingReadScopeException,
-  MissingWriteScopeException,
-  UnscopedReadDisallowedException,
+  E_SCOPED_MODEL_IMMUTABLE_SCOPE,
+  E_SCOPED_MODEL_MISSING_READ_SCOPE,
+  E_SCOPED_MODEL_MISSING_WRITE_SCOPE,
+  E_SCOPED_MODEL_UNSCOPED_DISALLOWED,
 } from './errors.ts'
-import type { ScopeColumnOptions, ScopedModelConstructor, ScopeKey } from './types.ts'
+import { extendModelQueryBuilder } from './query_builder.ts'
+import {
+  assertScopedColumnMapping,
+  PROTOCOL,
+  PROTOCOL_VERSION,
+  registerScopedModel,
+  SCOPED_MODEL,
+  setQueryScope,
+} from './state.ts'
+import type {
+  ScopeColumnOptions,
+  ScopedModelConstructor,
+  ScopeKeyFor,
+  ScopeKeyType,
+} from './types.ts'
 import {
   isValidScopeValue,
   requireScopeValue,
@@ -32,15 +54,19 @@ import {
 } from './validation.ts'
 
 /**
- * Composes a Lucid model with fail-closed scope isolation on reads, writes, pagination, and
- * instance refresh/update/delete queries.
+ * Composes a Lucid model with fail-closed scope isolation on reads, writes, bulk queries,
+ * relation sub-queries, clones, pagination, and instance lifecycle operations.
  *
- * - Reads without `Model.forScope(scopeId)`, `.withScopes((s) => s.applyScope(scopeId))`, or
- *   `Model.unscoped()` fail closed with `E_MISSING_READ_SCOPE`.
- * - Saves and deletes require a valid non-blank scope key (`E_MISSING_WRITE_SCOPE`), and persisted
- *   rows cannot change their scope column (`E_IMMUTABLE_SCOPE`).
- * - `forScope` and `applyScope` isolate the scope predicate with `wrapExisting()` so chained
- *   `.where(...).orWhere(...)` clauses stay inside the scope.
+ * - Reads, `.pojo()`, `.count()`, `.paginate()`, relation sub-queries (`.whereHas()`,
+ *   `.withCount()`, etc.), and bulk `.update()` / `.delete()` / `.increment()` / `.decrement()`
+ *   without `Model.forScope(scopeId)`, `.withScopes((s) => s.applyScope(scopeId))`, or
+ *   `Model.unscoped()` fail closed with `E_SCOPED_MODEL_MISSING_READ_SCOPE`.
+ * - Caller predicates (including leading `.orWhere(...)` and `.wrapExisting().orWhere(...)`) are
+ *   grouped inside the scope equality at SQL compilation time, `.clearWhere()` cannot strip the
+ *   scope predicate, and table aliases (`.from({ alias: 'table' })`) are qualified dynamically.
+ * - Saves, deletes, and `*Quietly()` writes require a valid scope value
+ *   (`E_SCOPED_MODEL_MISSING_WRITE_SCOPE`), persisted rows cannot change their scope column
+ *   (`E_SCOPED_MODEL_IMMUTABLE_SCOPE`), and `Model.truncate()` always fails closed.
  *
  * @example
  * ```ts
@@ -60,74 +86,92 @@ import {
  * }
  * ```
  */
-export function withScopeColumn(options: ScopeColumnOptions) {
+export function withScopeColumn<K extends ScopeKeyType = 'string'>(options: ScopeColumnOptions<K>) {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new InvalidScopeConfigurationException('withScopeColumn options must be an object')
+    throw new InvalidArgumentsException('withScopeColumn options must be an object')
   }
 
   const column = requireSqlIdentifier('column', options.column)
   const property = options.property === undefined ? snakeToCamel(column) : options.property
   if (typeof property !== 'string' || property.trim().length === 0) {
-    throw new InvalidScopeConfigurationException('property must be a non-empty string')
+    throw new InvalidArgumentsException('property must be a non-empty string')
   }
-  const keyType = resolveKeyType(options.keyType)
+  const keyType = resolveKeyType(options.keyType) as K
   if (options.allowUnscoped !== undefined && typeof options.allowUnscoped !== 'boolean') {
-    throw new InvalidScopeConfigurationException('allowUnscoped must be a boolean')
+    throw new InvalidArgumentsException('allowUnscoped must be a boolean')
   }
   const allowUnscoped = options.allowUnscoped ?? true
 
-  // Private to this mixin definition so external code cannot forge a scoped marker.
-  const scopedQueries = new WeakSet<object>()
+  extendModelQueryBuilder(ModelQueryBuilder)
 
-  const applyScope = scope(
-    (query: ModelQueryBuilderContract<LucidModel>, scopeId: ScopeKey): void => {
-      const validScope = requireScopeValue(scopeId, column, keyType)
-      scopedQueries.add(query)
-      query.wrapExisting()
-      query.where(`${query.model.table}.${column}`, validScope)
-      query.wrapExisting()
-    }
-  )
+  // Trusted original scope value captured when a persisted row hydrates, immune to partial
+  // projections or later mutation of the row property.
+  const hydratedScopes = new WeakMap<LucidRow, ScopeKeyFor<K>>()
 
-  function requireReadScope(query: ModelQueryBuilderContract<LucidModel>): void {
-    if (!scopedQueries.has(query)) {
-      throw new MissingReadScopeException(query.model.name, column)
+  function captureTrustedScope(row: LucidRow): ScopeKeyFor<K> | undefined {
+    const cached = hydratedScopes.get(row)
+    if (cached !== undefined) return cached
+    if (Object.hasOwn(row.$original, property)) {
+      const original = row.$original[property]
+      if (isValidScopeValue(original, keyType)) {
+        hydratedScopes.set(row, original)
+        return original
+      }
     }
+    return undefined
+  }
+
+  function requirePersistedScopeForWrite(row: LucidRow): ScopeKeyFor<K> {
+    const modelName = row.constructor.name
+    const persistedScope = captureTrustedScope(row)
+    if (persistedScope === undefined) {
+      throw new E_SCOPED_MODEL_MISSING_WRITE_SCOPE(modelName, column)
+    }
+    const current = Reflect.get(row, property)
+    if (current !== persistedScope) {
+      throw new E_SCOPED_MODEL_IMMUTABLE_SCOPE(modelName, column)
+    }
+    return persistedScope
   }
 
   function requireWriteScope(row: LucidRow): void {
     const modelName = row.constructor.name
+    if (row.$isPersisted) {
+      requirePersistedScopeForWrite(row)
+      return
+    }
     const value = Reflect.get(row, property)
     if (!isValidScopeValue(value, keyType)) {
-      throw new MissingWriteScopeException(modelName, column)
-    }
-    if (row.$isPersisted && Object.hasOwn(row.$dirty, property)) {
-      throw new ImmutableScopeException(modelName, column)
+      throw new E_SCOPED_MODEL_MISSING_WRITE_SCOPE(modelName, column)
     }
   }
 
-  function resolvePersistedScope(row: LucidRow): unknown {
-    return Object.hasOwn(row.$original, property)
-      ? row.$original[property]
-      : Reflect.get(row, property)
-  }
+  const applyScope = scope(
+    (query: ModelQueryBuilderContract<LucidModel>, scopeId: ScopeKeyFor<K>): void => {
+      const validScope = requireScopeValue(scopeId, column, keyType)
+      setQueryScope(query, { kind: 'scoped', column, value: validScope })
+    }
+  )
+
+  const meta = { column, property, keyType, allowUnscoped }
 
   return function applyScopeColumnMixin<T extends NormalizeConstructor<typeof BaseModel>>(
     Superclass: T
-  ): ScopedModelConstructor<T> {
+  ): ScopedModelConstructor<T, K> {
     class ScopedModel extends Superclass {
+      static readonly [SCOPED_MODEL] = true as const
+      static readonly [PROTOCOL] = PROTOCOL_VERSION
       static applyScope = applyScope
 
       static forScope<M extends LucidModel>(
         this: M,
-        scopeId: ScopeKey,
+        scopeId: ScopeKeyFor<K>,
         adapterOptions?: ModelAdapterOptions
       ): ModelQueryBuilderContract<M, InstanceType<M>> {
+        assertScopedColumnMapping(this, meta)
         const validScope = requireScopeValue(scopeId, column, keyType)
         const query = this.query(adapterOptions)
-        scopedQueries.add(query)
-        query.where(`${this.table}.${column}`, validScope)
-        query.wrapExisting()
+        setQueryScope(query, { kind: 'scoped', column, value: validScope })
         return query
       }
 
@@ -135,56 +179,100 @@ export function withScopeColumn(options: ScopeColumnOptions) {
         this: M,
         adapterOptions?: ModelAdapterOptions
       ): ModelQueryBuilderContract<M, InstanceType<M>> {
+        assertScopedColumnMapping(this, meta)
         if (!allowUnscoped) {
-          throw new UnscopedReadDisallowedException(this.name, column)
+          throw new E_SCOPED_MODEL_UNSCOPED_DISALLOWED(this.name, column)
         }
         const query = this.query(adapterOptions)
-        scopedQueries.add(query)
+        setQueryScope(query, { kind: 'unscoped' })
         return query
       }
 
-      @beforeFind()
-      @beforeFetch()
-      static requireScopedRead(query: ModelQueryBuilderContract<typeof ScopedModel>): void {
-        requireReadScope(query)
-      }
-
-      @beforePaginate()
-      static requireScopedPaginate([countQuery, query]: [
-        ModelQueryBuilderContract<typeof ScopedModel>,
-        ModelQueryBuilderContract<typeof ScopedModel>,
-      ]): void {
-        requireReadScope(query)
-        scopedQueries.add(countQuery)
+      static async truncate(): Promise<void> {
+        throw new E_SCOPED_MODEL_MISSING_WRITE_SCOPE(this.name, column)
       }
 
       @beforeSave()
       @beforeDelete()
       static requireScopedWrite(row: LucidRow): void {
+        assertScopedColumnMapping(row.constructor as LucidModel, meta)
         requireWriteScope(row)
+      }
+
+      $hydrateOriginals(): void {
+        super.$hydrateOriginals()
+        if (Object.hasOwn(this.$original, property)) {
+          const original = this.$original[property]
+          if (isValidScopeValue(original, keyType)) {
+            hydratedScopes.set(this, original)
+          }
+        }
       }
 
       $getQueryFor(
         action: 'insert' | 'update' | 'delete' | 'refresh',
         client: QueryClientContract
       ): any {
-        if (action === 'insert') return super.$getQueryFor('insert', client)
+        if (action === 'insert') {
+          const value = Reflect.get(this, property)
+          if (!isValidScopeValue(value, keyType)) {
+            throw new E_SCOPED_MODEL_MISSING_WRITE_SCOPE(this.constructor.name, column)
+          }
+          return super.$getQueryFor('insert', client)
+        }
 
-        const scopeValue = resolvePersistedScope(this)
-        if (!isValidScopeValue(scopeValue, keyType)) {
-          throw action === 'refresh'
-            ? new MissingReadScopeException(this.constructor.name, column)
-            : new MissingWriteScopeException(this.constructor.name, column)
-        }
-        const query = super.$getQueryFor(action, client)
         if (action === 'refresh') {
-          scopedQueries.add(query)
+          const persistedScope = captureTrustedScope(this)
+          if (persistedScope === undefined) {
+            throw new E_SCOPED_MODEL_MISSING_READ_SCOPE(this.constructor.name, column)
+          }
+          const query = super.$getQueryFor('refresh', client)
+          setQueryScope(query, { kind: 'scoped', column, value: persistedScope })
+          return query
         }
-        query.where(column, scopeValue)
+
+        const persistedScope = requirePersistedScopeForWrite(this)
+        const query = super.$getQueryFor(action, client)
+        // Guard against mixins such as withSoftDeletes returning a custom { del, delete } handle.
+        if (query && typeof query.where === 'function') {
+          setQueryScope(query, { kind: 'scoped', column, value: persistedScope })
+          query.where(column, persistedScope)
+        }
         return query
+      }
+
+      async lockForUpdate<Result>(
+        callback: (row: this) => Result | Promise<Result>
+      ): Promise<Result> {
+        const persistedScope = captureTrustedScope(this)
+        if (persistedScope === undefined) {
+          throw new E_SCOPED_MODEL_MISSING_READ_SCOPE(this.constructor.name, column)
+        }
+        const primaryKeyValue = this.$primaryKeyValue
+        if (primaryKeyValue === undefined) {
+          throw new lucidErrors.E_MODEL_DELETED()
+        }
+        const Model = this.constructor as typeof ScopedModel & LucidModel
+        const queryClient = Model.$adapter.modelClient(this)
+        const run = async (trx: TransactionClientContract): Promise<Result> => {
+          const locked = await Model.forScope(persistedScope, { client: trx })
+            .forUpdate()
+            .where(Model.primaryKey, primaryKeyValue)
+            .first()
+          if (!locked) {
+            throw new lucidErrors.E_MODEL_DELETED()
+          }
+          return callback(locked as this)
+        }
+        if (queryClient.isTransaction) {
+          return run(queryClient as TransactionClientContract)
+        }
+        return queryClient.transaction(run)
       }
     }
 
-    return ScopedModel as unknown as ScopedModelConstructor<T>
+    registerScopedModel(ScopedModel, meta)
+
+    return ScopedModel as unknown as ScopedModelConstructor<T, K>
   }
 }

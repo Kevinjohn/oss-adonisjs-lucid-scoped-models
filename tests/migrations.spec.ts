@@ -1,133 +1,99 @@
-import { randomUUID } from 'node:crypto'
-import { Emitter } from '@adonisjs/core/events'
-import { AppFactory } from '@adonisjs/core/factories/app'
-import { LoggerFactory } from '@adonisjs/core/factories/logger'
-import { Database } from '@adonisjs/lucid/database'
-import { getActiveTest, test } from '@japa/runner'
+/*
+ * @kevinjohn/adonisjs-lucid-scoped-models
+ *
+ * (c) 2026 Kevinjohn Gallagher
+ *
+ * For the full copyright and license information, please view the LICENSE.md
+ * file that was distributed with this source code.
+ */
+
+import { test } from '@japa/runner'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
-  dropScopeGuards,
-  dropScopeGuardStatements,
+  dropScopeConstraintStatements,
   errors,
-  guardScope,
-  guardScopeStatements,
-  resolveScopeGuardDialect,
+  resolveScopeConstraintDialect,
+  ScopeConstraints,
+  scopeConstraintStatements,
 } from '../index.ts'
+import { createTestDatabase } from './helpers/database.ts'
 
-const dbClient = process.env.DB_CLIENT ?? 'better-sqlite3'
-if (dbClient !== 'pg' && dbClient !== 'better-sqlite3') {
-  throw new Error(`Unsupported DB_CLIENT: ${dbClient}. Use better-sqlite3 or pg.`)
-}
+test.group('ScopeConstraints & SQL statement generators', () => {
+  test('resolves supported Lucid dialect names and rejects unsupported dialects', ({ assert }) => {
+    assert.equal(resolveScopeConstraintDialect('better-sqlite3'), 'sqlite')
+    assert.equal(resolveScopeConstraintDialect('sqlite3'), 'sqlite')
+    assert.equal(resolveScopeConstraintDialect('postgres'), 'pg')
+    assert.equal(resolveScopeConstraintDialect('pg'), 'pg')
 
-async function createDatabase() {
-  const activeTest = getActiveTest()
-  if (!activeTest) throw new Error('Database fixtures require an active test')
-
-  const app = new AppFactory().create(new URL('../', import.meta.url), () => {})
-  const db = new Database(
-    {
-      connection: dbClient,
-      connections: {
-        'better-sqlite3': {
-          client: 'better-sqlite3',
-          connection: { filename: ':memory:' },
-        },
-        'pg': {
-          client: 'pg',
-          connection: {
-            host: process.env.DB_HOST ?? '127.0.0.1',
-            port: Number(process.env.DB_PORT ?? 55435),
-            user: process.env.DB_USER ?? 'package_test',
-            password: process.env.DB_PASSWORD ?? 'package_test',
-            database: process.env.DB_DATABASE ?? 'package_test',
-          },
-        },
-      },
-    },
-    new LoggerFactory().create(),
-    new Emitter(app)
-  )
-
-  let pgTransaction: Awaited<ReturnType<Database['beginGlobalTransaction']>> | undefined
-  activeTest.cleanup(async () => {
-    try {
-      await pgTransaction?.rollback()
-    } finally {
-      await db.manager.closeAll()
-    }
-  })
-  if (dbClient === 'pg') pgTransaction = await db.beginGlobalTransaction()
-  const client = pgTransaction ?? db.connection()
-  return { db, client }
-}
-
-test.group('Schema scope guard statements', () => {
-  test('resolves supported Lucid dialect names and refuses unsupported dialects', ({ assert }) => {
-    assert.equal(resolveScopeGuardDialect('better-sqlite3'), 'sqlite')
-    assert.equal(resolveScopeGuardDialect('sqlite3'), 'sqlite')
-    assert.equal(resolveScopeGuardDialect('postgres'), 'pg')
-    assert.equal(resolveScopeGuardDialect('pg'), 'pg')
     assert.throws(
-      () => resolveScopeGuardDialect('mysql2'),
-      errors.E_UNSUPPORTED_SCOPE_GUARD_DIALECT
-    )
-    assert.throws(
-      () => guardScopeStatements('mysql' as never, { table: 'tasks', scopeColumn: 'company_id' }),
-      errors.E_UNSUPPORTED_SCOPE_GUARD_DIALECT
+      () => resolveScopeConstraintDialect('mysql'),
+      errors.E_SCOPED_MODEL_UNSUPPORTED_DIALECT
     )
     assert.throws(
       () =>
-        dropScopeGuardStatements('mysql' as never, { table: 'tasks', scopeColumn: 'company_id' }),
-      errors.E_UNSUPPORTED_SCOPE_GUARD_DIALECT
+        scopeConstraintStatements('mysql' as never, {
+          table: 'tasks',
+          scopeColumn: 'company_id',
+        }),
+      errors.E_SCOPED_MODEL_UNSUPPORTED_DIALECT
+    )
+    assert.throws(
+      () =>
+        dropScopeConstraintStatements('mysql' as never, {
+          table: 'tasks',
+          scopeColumn: 'company_id',
+        }),
+      errors.E_SCOPED_MODEL_UNSUPPORTED_DIALECT
     )
   })
 
-  test('validates options and rejects invalid SQL identifiers and duplicate references', ({
+  test('validates options and rejects invalid identifiers, duplicates, or schema on SQLite', ({
     assert,
   }) => {
-    for (const invalid of [null, [], 'tasks']) {
-      assert.throws(
-        () => guardScopeStatements('sqlite', invalid as never),
-        errors.E_INVALID_SCOPE_CONFIGURATION
-      )
-    }
+    assert.throws(() => new ScopeConstraints(null as never), InvalidArgumentsException)
     assert.throws(
-      () => guardScopeStatements('sqlite', { table: 'bad-table', scopeColumn: 'company_id' }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      () => scopeConstraintStatements('sqlite', null as never),
+      InvalidArgumentsException
+    )
+    assert.throws(() => scopeConstraintStatements('sqlite', [] as never), InvalidArgumentsException)
+    assert.throws(
+      () => scopeConstraintStatements('sqlite', { table: 'bad table', scopeColumn: 'company_id' }),
+      InvalidArgumentsException
     )
     assert.throws(
-      () => guardScopeStatements('sqlite', { table: 'tasks', scopeColumn: 'bad-col' }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      () => scopeConstraintStatements('sqlite', { table: 'tasks', scopeColumn: '1bad' }),
+      InvalidArgumentsException
     )
     assert.throws(
       () =>
-        guardScopeStatements('sqlite', {
+        scopeConstraintStatements('sqlite', {
           table: 'tasks',
           scopeColumn: 'company_id',
           immutable: 'yes' as never,
         }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      InvalidArgumentsException
     )
     assert.throws(
       () =>
-        guardScopeStatements('sqlite', {
+        scopeConstraintStatements('sqlite', {
           table: 'tasks',
           scopeColumn: 'company_id',
-          references: 'projects' as never,
+          references: 'bad' as never,
         }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      InvalidArgumentsException
     )
     assert.throws(
       () =>
-        guardScopeStatements('sqlite', {
+        scopeConstraintStatements('sqlite', {
           table: 'tasks',
           scopeColumn: 'company_id',
           references: [null as never],
         }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      InvalidArgumentsException
     )
     assert.throws(
       () =>
-        guardScopeStatements('sqlite', {
+        scopeConstraintStatements('sqlite', {
           table: 'tasks',
           scopeColumn: 'company_id',
           references: [
@@ -135,158 +101,177 @@ test.group('Schema scope guard statements', () => {
             { column: 'project_id', table: 'other' },
           ],
         }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      InvalidArgumentsException
     )
     assert.throws(
       () =>
-        guardScopeStatements('sqlite', {
+        scopeConstraintStatements('sqlite', {
           table: 'tasks',
           scopeColumn: 'company_id',
-          references: [{ column: 'project_id', table: 'projects', referencedColumn: 'bad-id' }],
+          schema: 'app',
         }),
-      errors.E_INVALID_SCOPE_CONFIGURATION
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () =>
+        dropScopeConstraintStatements('sqlite', {
+          table: 'tasks',
+          scopeColumn: 'company_id',
+          schema: 'app',
+        }),
+      InvalidArgumentsException
     )
   })
 
-  test('generates ordered SQLite and PostgreSQL statements with optional immutability and custom referencedColumn', ({
+  test('generates bounded <= 63-char collision-free identifiers for PostgreSQL and SQLite', ({
     assert,
   }) => {
-    const options = {
+    const longTable = 'very_long_organization_workspace_project_allocations_table'
+    const longColumn = 'assigned_parent_project_allocation_reference_id'
+
+    const pgSql = scopeConstraintStatements('pg', {
+      table: longTable,
+      scopeColumn: 'organization_workspace_company_id',
+      schema: 'tenant_app',
+      references: [{ column: longColumn, table: 'projects', referencedColumn: 'uuid_key' }],
+    })
+    assert.equal(pgSql.length, 6)
+    assert.include(pgSql[0], '"tenant_app"."a0_')
+    assert.include(pgSql[0], '$scope_fn$')
+    assert.include(pgSql[1], 'DROP TRIGGER IF EXISTS')
+    assert.include(
+      pgSql[2],
+      'ON "tenant_app"."very_long_organization_workspace_project_allocations_table"'
+    )
+    assert.include(pgSql[3], '"tenant_app"."a1_')
+    assert.include(pgSql[3], 'FROM "tenant_app"."projects" WHERE "uuid_key"')
+
+    // Every generated trigger and function identifier respects PostgreSQL's 63-byte NAMEDATALEN limit.
+    for (const stmt of pgSql) {
+      for (const match of stmt.matchAll(/"([a-zA-Z0-9_]+)"/g)) {
+        assert.isAtMost(match[1].length, 63, `identifier exceeded 63 chars: ${match[1]}`)
+      }
+    }
+
+    const pgDrop = dropScopeConstraintStatements('pg', {
+      table: longTable,
+      scopeColumn: 'organization_workspace_company_id',
+      schema: 'tenant_app',
+      references: [{ column: longColumn, table: 'projects' }],
+    })
+    assert.equal(pgDrop.length, 4)
+
+    // Unqualified PostgreSQL (no schema) and immutable: false.
+    const pgNoSchema = scopeConstraintStatements('pg', {
       table: 'tasks',
       scopeColumn: 'company_id',
-      references: [{ column: 'project_slug', table: 'projects', referencedColumn: 'slug' }],
-    } as const
+      immutable: false,
+      references: [{ column: 'project_id', table: 'projects' }],
+    })
+    assert.equal(pgNoSchema.length, 3)
+    const pgNoSchemaDrop = dropScopeConstraintStatements('pg', {
+      table: 'tasks',
+      scopeColumn: 'company_id',
+      immutable: false,
+      references: [{ column: 'project_id', table: 'projects' }],
+    })
+    assert.equal(pgNoSchemaDrop.length, 2)
 
-    const sqliteUp = guardScopeStatements('sqlite', options)
-    assert.lengthOf(sqliteUp, 3)
-    assert.include(sqliteUp[0], 'BEFORE INSERT ON "tasks"')
-    assert.include(sqliteUp[0], 'WHERE "slug" = NEW."project_slug"')
-    assert.include(sqliteUp[1], 'BEFORE UPDATE OF "project_slug", "company_id"')
-    assert.include(sqliteUp[2], '"tasks_company_id_immutable"')
-
-    const sqliteDown = dropScopeGuardStatements('sqlite', options)
-    assert.deepEqual(sqliteDown, [
-      'DROP TRIGGER IF EXISTS "tasks_company_id_immutable"',
-      'DROP TRIGGER IF EXISTS "tasks_project_slug_scope_update"',
-      'DROP TRIGGER IF EXISTS "tasks_project_slug_scope_insert"',
-    ])
-
-    const pgUp = guardScopeStatements('pg', options)
-    assert.lengthOf(pgUp, 4)
-    assert.include(pgUp[0], '"tasks_0_immutable_company_id_fn"')
-    assert.include(pgUp[1], '"tasks_0_immutable_company_id"')
-    assert.include(pgUp[2], '"tasks_1_scope_project_slug_fn"')
-    assert.include(pgUp[3], '"tasks_1_scope_project_slug"')
-
-    const pgDown = dropScopeGuardStatements('pg', options)
-    assert.deepEqual(pgDown, [
-      'DROP TRIGGER IF EXISTS "tasks_1_scope_project_slug" ON "tasks"',
-      'DROP FUNCTION IF EXISTS "tasks_1_scope_project_slug_fn"()',
-      'DROP TRIGGER IF EXISTS "tasks_0_immutable_company_id" ON "tasks"',
-      'DROP FUNCTION IF EXISTS "tasks_0_immutable_company_id_fn"()',
-    ])
-
-    // immutable: false omits the immutability trigger on both dialects.
-    assert.lengthOf(
-      guardScopeStatements('sqlite', {
-        table: 'tasks',
-        scopeColumn: 'company_id',
-        immutable: false,
-      }),
-      0
-    )
-    assert.lengthOf(
-      dropScopeGuardStatements('sqlite', {
-        table: 'tasks',
-        scopeColumn: 'company_id',
-        immutable: false,
-      }),
-      0
-    )
-    assert.lengthOf(
-      guardScopeStatements('pg', { table: 'tasks', scopeColumn: 'company_id', immutable: false }),
-      0
-    )
-    assert.lengthOf(
-      dropScopeGuardStatements('pg', {
-        table: 'tasks',
-        scopeColumn: 'company_id',
-        immutable: false,
-      }),
-      0
-    )
+    // Cross-table SQLite collision check: (a_b, c) vs (a, b_c) produce distinct trigger names.
+    const first = scopeConstraintStatements('sqlite', {
+      table: 'a_b',
+      scopeColumn: 'company_id',
+      immutable: false,
+      references: [{ column: 'c', table: 'parents' }],
+    })
+    const second = scopeConstraintStatements('sqlite', {
+      table: 'a',
+      scopeColumn: 'company_id',
+      immutable: false,
+      references: [{ column: 'b_c', table: 'parents' }],
+    })
+    assert.notEqual(first[0], second[0])
+    assert.notEqual(first[2], second[2])
   })
-})
 
-test.group(`Schema scope guards on ${dbClient}`, () => {
-  test('enforces same-scope references and scope immutability at the database layer, then drops cleanly', async ({
+  test('enforces same-scope references and immutability live on SQLite, idempotently and atomically', async ({
     assert,
   }) => {
-    const { client } = await createDatabase()
-    const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
-    const projectsTable = `projects_${suffix}`
-    const tasksTable = `tasks_${suffix}`
+    const ctx = await createTestDatabase()
+    try {
+      await ctx.conn.schema.createTable('projects', (table) => {
+        table.string('id').primary()
+        table.string('company_id').notNullable()
+      })
+      await ctx.conn.schema.createTable('tasks', (table) => {
+        table.string('id').primary()
+        table.string('company_id').notNullable()
+        table.string('project_id').nullable()
+      })
 
-    await client.schema.createTable(projectsTable, (table) => {
-      table.string('id').primary()
-      table.string('company_id').notNullable()
-    })
-    await client.schema.createTable(tasksTable, (table) => {
-      table.string('id').primary()
-      table.string('company_id').notNullable()
-      table.string('project_id').nullable()
-    })
+      const constraints = new ScopeConstraints(ctx.conn)
+      const options = {
+        table: 'tasks',
+        scopeColumn: 'company_id',
+        references: [{ column: 'project_id', table: 'projects' }],
+      }
+      await constraints.install(options)
+      // Re-installing is idempotent because DROP TRIGGER IF EXISTS precedes CREATE TRIGGER.
+      await constraints.install(options)
 
-    const guardOptions = {
-      table: tasksTable,
-      scopeColumn: 'company_id',
-      references: [{ column: 'project_id', table: projectsTable }],
+      // No-op when immutable: false and no references.
+      await constraints.install({ table: 'tasks', scopeColumn: 'company_id', immutable: false })
+      await constraints.drop({ table: 'tasks', scopeColumn: 'company_id', immutable: false })
+
+      await ctx.conn.table('projects').insert([
+        { id: 'p-a', company_id: 'co-a' },
+        { id: 'p-b', company_id: 'co-b' },
+      ])
+
+      // Same-scope insert and nullable FK insert succeed.
+      await ctx.conn.table('tasks').insert([
+        { id: 't-1', company_id: 'co-a', project_id: 'p-a' },
+        { id: 't-null', company_id: 'co-a', project_id: null },
+      ])
+
+      // Cross-scope insert fails.
+      await assert.rejects(
+        () =>
+          ctx.conn.table('tasks').insert({
+            id: 't-cross',
+            company_id: 'co-a',
+            project_id: 'p-b',
+          }),
+        /cross-scope reference on tasks\.project_id/
+      )
+
+      // Cross-scope update fails.
+      await assert.rejects(
+        () => ctx.conn.from('tasks').where('id', 't-1').update({ project_id: 'p-b' }),
+        /cross-scope reference on tasks\.project_id/
+      )
+
+      // Scope mutation fails with immutability error first.
+      await assert.rejects(
+        () =>
+          ctx.conn
+            .from('tasks')
+            .where('id', 't-1')
+            .update({ company_id: 'co-b', project_id: 'p-b' }),
+        /tasks\.company_id is immutable/
+      )
+
+      // Works inside an existing transaction without nesting.
+      await ctx.conn.transaction(async (trx) => {
+        await new ScopeConstraints(trx).drop(options)
+      })
+
+      // After drop, update succeeds.
+      await ctx.conn.from('tasks').where('id', 't-1').update({ company_id: 'co-b' })
+      const updated = await ctx.conn.from('tasks').where('id', 't-1').first()
+      assert.equal(updated.company_id, 'co-b')
+    } finally {
+      await ctx.close()
     }
-    await guardScope(client, guardOptions)
-
-    await client.table(projectsTable).multiInsert([
-      { id: 'proj-a', company_id: 'acme' },
-      { id: 'proj-b', company_id: 'beta' },
-    ])
-
-    // Same-scope reference and NULL reference succeed.
-    await client.table(tasksTable).insert({ id: 't1', company_id: 'acme', project_id: 'proj-a' })
-    await client.table(tasksTable).insert({ id: 't2', company_id: 'acme', project_id: null })
-
-    // Cross-scope insert is rejected by the database trigger.
-    await assert.rejects(
-      () =>
-        client.transaction((savepoint) =>
-          savepoint
-            .table(tasksTable)
-            .insert({ id: 't-cross', company_id: 'acme', project_id: 'proj-b' })
-        ),
-      /cross-scope reference/
-    )
-
-    // Cross-scope update is rejected by the database trigger.
-    await assert.rejects(
-      () =>
-        client.transaction((savepoint) =>
-          savepoint.from(tasksTable).where('id', 't1').update({ project_id: 'proj-b' })
-        ),
-      /cross-scope reference/
-    )
-
-    // Scope column mutation is rejected by the immutability trigger.
-    await assert.rejects(
-      () =>
-        client.transaction((savepoint) =>
-          savepoint.from(tasksTable).where('id', 't1').update({ company_id: 'beta' })
-        ),
-      /is immutable/
-    )
-
-    // Dropping guards removes enforcement cleanly and is idempotent.
-    await dropScopeGuards(client, guardOptions)
-    await dropScopeGuards(client, guardOptions)
-    await client.from(tasksTable).where('id', 't1').update({ company_id: 'beta' })
-    const moved = await client.from(tasksTable).where('id', 't1').firstOrFail()
-    assert.equal(moved.company_id, 'beta')
   })
 })
