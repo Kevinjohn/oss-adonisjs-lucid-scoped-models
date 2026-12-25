@@ -465,7 +465,7 @@ test.group('withScopeColumn — fail-closed reads & query builder hardening', (g
     const emptyAlias = Project.forScope('co-a').from('projects as ').toSQL()
     assert.include(emptyAlias.sql, 'company_id')
     const blankObjectAlias = Project.forScope('co-a').from({ '   ': 'projects' }).toSQL()
-    assert.include(blankObjectAlias.sql, '`projects`.`company_id`')
+    assert.include(blankObjectAlias.sql, `${q}projects${q}.${q}company_id${q}`)
   })
 
   test('union and unionAll reject unscoped model branches, callbacks, and raw queries', async ({
