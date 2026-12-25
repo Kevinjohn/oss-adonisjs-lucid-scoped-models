@@ -1,0 +1,144 @@
+{
+  "name": "@kevinjohn/adonisjs-lucid-scoped-models",
+  "description": "Fail-closed tenant/scope isolation mixin and schema guards for AdonisJS 7 Lucid models",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24.11.1"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.11.1",
+      "onFail": "download"
+    }
+  },
+  "type": "module",
+  "files": [
+    "build",
+    "!build/bin",
+    "!build/tests",
+    "README-AGENTS.md",
+    "CHANGELOG.md"
+  ],
+  "main": "./build/index.js",
+  "exports": {
+    ".": "./build/index.js",
+    "./errors": "./build/src/errors.js",
+    "./migrations": "./build/src/migrations.js",
+    "./types": {
+      "types": "./build/src/types.d.ts",
+      "default": "./build/src/types.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 .",
+    "format": "prettier --write .",
+    "format:check": "git ls-files -z | xargs -0 prettier --check --ignore-unknown --no-error-on-unmatched-pattern",
+    "quick:test": "node --import=@poppinss/ts-exec --enable-source-maps bin/test.ts",
+    "pretest": "pnpm lint",
+    "test": "c8 pnpm quick:test",
+    "test:pg": "DB_CLIENT=pg pnpm quick:test",
+    "precompile": "pnpm lint",
+    "compile": "tsdown && tsc -p tsconfig.build.json --emitDeclarationOnly --declaration",
+    "build": "pnpm compile",
+    "test:built-exports": "pnpm build && TEST_BUILT_EXPORTS=1 pnpm quick:test --files=tests/package_exports.spec.ts",
+    "check": "pnpm format:check && pnpm typecheck && pnpm test",
+    "docs:check": "node --import=@poppinss/ts-exec --enable-source-maps bin/docs_check.ts",
+    "docs:api": "typedoc",
+    "docs:dev": "pnpm docs:api && vitepress dev docs",
+    "docs:build": "pnpm docs:api && vitepress build docs"
+  },
+  "c8": {
+    "reporter": [
+      "text",
+      "html",
+      "lcov"
+    ],
+    "exclude": [
+      "tests/**",
+      "bin/**",
+      "src/types.ts"
+    ],
+    "all": true,
+    "include": [
+      "index.ts",
+      "src/**/*.ts"
+    ],
+    "check-coverage": true,
+    "statements": 100,
+    "lines": 100,
+    "branches": 100,
+    "functions": 100
+  },
+  "keywords": [
+    "adonisjs",
+    "adonisjs-lucid",
+    "lucid",
+    "multi-tenancy",
+    "scoped-models"
+  ],
+  "author": "Kevinjohn Gallagher",
+  "license": "MIT",
+  "homepage": "https://kevinjohn.github.io/oss-adonisjs-lucid-scoped-models/",
+  "bugs": {
+    "url": "https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models.git"
+  },
+  "devDependencies": {
+    "@adonisjs/core": "^7.0.1",
+    "@adonisjs/eslint-config": "^3.1.0",
+    "@adonisjs/lucid": "^22.4.2",
+    "@adonisjs/prettier-config": "^1.5.0",
+    "@adonisjs/tsconfig": "^2.0.0",
+    "@japa/assert": "^4.2.0",
+    "@japa/expect-type": "^2.0.4",
+    "@japa/runner": "^5.4.0",
+    "@poppinss/ts-exec": "^1.5.2",
+    "@types/luxon": "^3.0.0",
+    "@types/node": "^24.0.0",
+    "better-sqlite3": "^13.2.0",
+    "c8": "^12.0.0",
+    "eslint": "^10.17.0",
+    "luxon": "^3.0.0",
+    "pg": "^8.23.1",
+    "prettier": "^3.10.3",
+    "tsdown": "^0.23.10",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "^5.9.3",
+    "vitepress": "^1.6.4"
+  },
+  "peerDependencies": {
+    "@adonisjs/core": "^7.0.0",
+    "@adonisjs/lucid": "^22.0.0",
+    "typescript": "^5.9.3 || ^6.0.3"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "tsdown": {
+    "entry": [
+      "./index.ts",
+      "./src/errors.ts",
+      "./src/migrations.ts",
+      "./src/types.ts"
+    ],
+    "outDir": "./build",
+    "unbundle": true,
+    "clean": true,
+    "format": "esm",
+    "minify": "dce-only",
+    "fixedExtension": false,
+    "dts": false,
+    "treeshake": false,
+    "target": "esnext"
+  },
+  "prettier": "@adonisjs/prettier-config",
+  "packageManager": "pnpm@11.29.1"
+}
