@@ -453,12 +453,13 @@ test.group('withScopeColumn — fail-closed reads & query builder hardening', (g
       ['p-1', 'p-2']
     )
 
+    const q = ctx.conn.dialect.name === 'postgres' ? '"' : '`'
     const dottedAlias = Project.forScope('co-a').from({ 'app.p': 'projects' }).toSQL()
-    assert.include(dottedAlias.sql, '`app.p`.`company_id`')
+    assert.include(dottedAlias.sql, `${q}app.p${q}.${q}company_id${q}`)
 
     // Plain schema.table string without alias keeps Knex dot splitting.
     const schemaQualified = Project.forScope('co-a').from('main.projects').toSQL()
-    assert.include(schemaQualified.sql, '`main`.`projects`.`company_id`')
+    assert.include(schemaQualified.sql, `${q}main${q}.${q}projects${q}.${q}company_id${q}`)
 
     // Edge cases: empty alias suffix or blank object alias falls back safely.
     const emptyAlias = Project.forScope('co-a').from('projects as ').toSQL()

@@ -177,7 +177,27 @@ test.group('ScopeConstraints & SQL statement generators', () => {
     })
     assert.equal(pgNoSchemaDrop.length, 2)
 
-    // Cross-table SQLite collision check: (a_b, c) vs (a, b_c) produce distinct trigger names.
+    // Cross-table SQLite collision check + full SQLite DDL (including immutable & drop) for both SQLite and PG test runs.
+    const sqliteFull = scopeConstraintStatements('sqlite', {
+      table: 'tasks',
+      scopeColumn: 'company_id',
+      references: [{ column: 'project_id', table: 'projects' }],
+    })
+    assert.equal(sqliteFull.length, 6)
+    const sqliteFullDrop = dropScopeConstraintStatements('sqlite', {
+      table: 'tasks',
+      scopeColumn: 'company_id',
+      references: [{ column: 'project_id', table: 'projects' }],
+    })
+    assert.equal(sqliteFullDrop.length, 3)
+    const sqliteNoImmDrop = dropScopeConstraintStatements('sqlite', {
+      table: 'tasks',
+      scopeColumn: 'company_id',
+      immutable: false,
+      references: [{ column: 'project_id', table: 'projects' }],
+    })
+    assert.equal(sqliteNoImmDrop.length, 2)
+
     const first = scopeConstraintStatements('sqlite', {
       table: 'a_b',
       scopeColumn: 'company_id',
