@@ -1,6 +1,6 @@
 # Decision gaps
 
-No open implementation gaps for v0.1.0.
+No open implementation gaps for v0.1.1.
 
 ## Known architectural boundaries (by design)
 

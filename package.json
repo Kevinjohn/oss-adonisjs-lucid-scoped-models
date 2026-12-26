@@ -1,7 +1,7 @@
 {
   "name": "@kevinjohn/adonisjs-lucid-scoped-models",
   "description": "Fail-closed scope isolation mixin and schema constraints for AdonisJS 7 Lucid models",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "engines": {
     "node": ">=24.11.1"
   },

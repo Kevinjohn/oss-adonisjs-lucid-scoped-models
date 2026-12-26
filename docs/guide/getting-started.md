@@ -3,6 +3,15 @@
 `@kevinjohn/adonisjs-lucid-scoped-models` adds fail-closed tenant, workspace, or organisation
 isolation to AdonisJS 7 Lucid models without requiring a service provider or ambient request state.
 
+## Install
+
+Requires Node.js 24.11.1+, `@adonisjs/core ^7.0.0` and `@adonisjs/lucid ^22.0.0`
+([0.1.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/tag/v0.1.1)):
+
+```sh
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/download/v0.1.1/kevinjohn-adonisjs-lucid-scoped-models-0.1.1.tgz
+```
+
 ## Compose a scoped model
 
 ```ts
