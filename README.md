@@ -106,6 +106,8 @@ export default class extends BaseSchema {
 
 ## Documentation
 
+[Search the guides and API reference](https://kevinjohn.github.io/oss-adonisjs-lucid-scoped-models/).
+
 - [Getting started](docs/guide/getting-started.md)
 - [Scope contract and limits](docs/reference/scope-contract.md)
 - [Errors](docs/reference/errors.md)

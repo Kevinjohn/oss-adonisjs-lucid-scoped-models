@@ -40,9 +40,10 @@ Run the repository scripts, not the bare tools. They carry the flags used by CI.
 
 Run `pnpm install --frozen-lockfile` before using the documentation scripts.
 
-| Script            | What it does                                                                            |
-| ----------------- | --------------------------------------------------------------------------------------- |
-| `pnpm docs:check` | Validates repository Markdown links, anchors, and source examples from a fresh checkout |
-| `pnpm docs:api`   | Generates the API reference from the TypeScript entry points                            |
-| `pnpm docs:dev`   | Generates the API reference and serves the documentation site locally                   |
-| `pnpm docs:build` | Generates the API reference and builds the site into `docs/.vitepress/dist`             |
+| Script              | What it does                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------- |
+| `pnpm docs:check`   | Validates repository Markdown links, anchors, and source examples from a fresh checkout |
+| `pnpm docs:api`     | Generates the API reference from the TypeScript entry points                            |
+| `pnpm docs:dev`     | Generates the API reference and serves the documentation site locally                   |
+| `pnpm docs:build`   | Generates the API reference and builds the site into `docs/dist`                        |
+| `pnpm docs:preview` | Serves the built site locally with search enabled.                                      |
