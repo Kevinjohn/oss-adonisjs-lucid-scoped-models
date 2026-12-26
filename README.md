@@ -1,6 +1,6 @@
 # @kevinjohn/adonisjs-lucid-scoped-models
 
-> Pre-release `0.1.0` — fail-closed tenant and workspace scope isolation for AdonisJS 7 Lucid
+> Pre-release `0.1.1` — fail-closed tenant and workspace scope isolation for AdonisJS 7 Lucid
 > models, raw Lucid query builders, and SQLite / PostgreSQL migrations.
 
 `@kevinjohn/adonisjs-lucid-scoped-models` enforces explicit scope boundaries directly on Lucid
@@ -31,6 +31,15 @@ models and query builders without requiring ambient AsyncLocalStorage context or
 - **Database-level schema constraints**: `new ScopeConstraints(db).install(...)` installs
   idempotent, transactional SQLite and PostgreSQL triggers with deterministic 63-byte-bounded
   identifiers.
+
+## Install
+
+Requires Node.js 24.11.1+, `@adonisjs/core ^7.0.0` and `@adonisjs/lucid ^22.0.0`
+([0.1.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/tag/v0.1.1)):
+
+```sh
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/download/v0.1.1/kevinjohn-adonisjs-lucid-scoped-models-0.1.1.tgz
+```
 
 ## Quick start
 
