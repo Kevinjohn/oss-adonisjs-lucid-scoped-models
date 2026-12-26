@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { compose } from '@adonisjs/core/helpers'
 import { Emitter } from '@adonisjs/core/events'
 import { Logger } from '@adonisjs/core/logger'
@@ -21,15 +22,29 @@ class Project extends compose(BaseModel, withScopeColumn({ column: 'company_id' 
   declare name: string
 }
 
+const usePg = process.env.DB_CLIENT === 'pg'
+const schema = `scoped_models_consumer_${randomUUID().replaceAll('-', '')}`
 const db = new Database(
   {
     connection: 'primary',
     connections: {
-      primary: {
-        client: 'better-sqlite3',
-        connection: { filename: ':memory:' },
-        useNullAsDefault: true,
-      },
+      primary: usePg
+        ? {
+            client: 'pg',
+            connection: {
+              host: process.env.DB_HOST,
+              port: Number(process.env.DB_PORT),
+              user: process.env.DB_USER,
+              password: process.env.DB_PASSWORD,
+              database: process.env.DB_DATABASE,
+            },
+            searchPath: [schema],
+          }
+        : {
+            client: 'better-sqlite3',
+            connection: { filename: ':memory:' },
+            useNullAsDefault: true,
+          },
     },
   },
   new Logger({ enabled: false, name: 'consumer', level: 'info' }),
@@ -40,6 +55,8 @@ BaseModel.useAdapter(new Adapter(db))
 const conn = db.connection('primary')
 
 try {
+  assert.equal(conn.dialect.name, usePg ? 'postgres' : 'better-sqlite3')
+  if (usePg) await conn.rawQuery(`CREATE SCHEMA "${schema}"`)
   await conn.schema.createTable('projects', (table) => {
     table.string('id').primary()
     table.string('company_id').notNullable()
@@ -70,5 +87,6 @@ try {
   })
   assert.equal(raw.length, 1)
 } finally {
+  if (usePg) await conn.rawQuery(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
   await db.manager.closeAll()
 }
