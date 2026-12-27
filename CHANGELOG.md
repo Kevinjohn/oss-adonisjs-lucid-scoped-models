@@ -4,6 +4,9 @@ All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented 
 
 ## Unreleased
 
+- Move the guides and generated API reference to Astro Starlight. The documentation build checks
+  local links, assets and heading anchors in the downloadable site.
+
 ## 0.1.1 - 2026-12-26
 
 First published release. Version 0.1.0 was prepared but never published. Its
