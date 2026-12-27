@@ -6,10 +6,10 @@ isolation to AdonisJS 7 Lucid models without requiring a service provider or amb
 ## Install
 
 Requires Node.js 24.11.1+, `@adonisjs/core ^7.0.0` and `@adonisjs/lucid ^22.0.0`
-([0.1.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/tag/v0.1.1)):
+([0.1.2 release notes](https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/tag/v0.1.2)):
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/download/v0.1.1/kevinjohn-adonisjs-lucid-scoped-models-0.1.1.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-lucid-scoped-models/releases/download/v0.1.2/kevinjohn-adonisjs-lucid-scoped-models-0.1.2.tgz
 ```
 
 ## Compose a scoped model
