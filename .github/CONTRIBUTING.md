@@ -22,19 +22,20 @@ pnpm quick:test
 
 Run the repository scripts, not the bare tools. They carry the flags used by CI.
 
-| Script                    | What it does                                                                 |
-| ------------------------- | ---------------------------------------------------------------------------- |
-| `pnpm format:check`       | Checks formatting on repository files                                        |
-| `pnpm lint`               | Runs ESLint with the AdonisJS config (`--max-warnings 0`)                    |
-| `pnpm typecheck`          | Runs TypeScript without emitting                                             |
-| `pnpm quick:test`         | Runs the Japa test suite                                                     |
-| `pnpm test`               | Runs `pnpm lint` and `pnpm quick:test` with 100% coverage                    |
-| `pnpm check`              | Runs formatting, lint, typecheck and the covered SQLite suite                |
-| `pnpm test:pg`            | Runs the suite against PostgreSQL (`DB_CLIENT=pg`)                           |
-| `pnpm build`              | Compiles to `build/` and emits declarations                                  |
-| `pnpm test:built-exports` | Builds and checks ESM exports, declarations and package contents             |
-| `pnpm test:consumer`      | Packs the package and verifies a clean TypeScript + runtime consumer install |
-| `pnpm release`            | Runs the release readiness gate (`bin/release_check.sh`)                     |
+| Script                    | What it does                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `pnpm format:check`       | Checks formatting on repository files                                                 |
+| `pnpm lint`               | Runs ESLint with the AdonisJS config (`--max-warnings 0`)                             |
+| `pnpm typecheck`          | Runs TypeScript without emitting                                                      |
+| `pnpm quick:test`         | Runs the Japa test suite                                                              |
+| `pnpm test`               | Runs `pnpm lint` and `pnpm quick:test` with 100% coverage                             |
+| `pnpm check`              | Runs formatting, lint, typecheck and the covered SQLite suite                         |
+| `pnpm check:changed`      | Checks the files changed since `origin/main`; `--static` leaves out suites and builds |
+| `pnpm test:pg`            | Runs the suite against PostgreSQL (`DB_CLIENT=pg`)                                    |
+| `pnpm build`              | Compiles to `build/` and emits declarations                                           |
+| `pnpm test:built-exports` | Builds and checks ESM exports, declarations and package contents                      |
+| `pnpm test:consumer`      | Packs the package and verifies a clean TypeScript + runtime consumer install          |
+| `pnpm release`            | Runs the release readiness gate (`bin/release_check.sh`)                              |
 
 ## Documentation
 
