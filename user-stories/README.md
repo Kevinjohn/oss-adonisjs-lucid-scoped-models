@@ -1,6 +1,6 @@
 # User story catalogue
 
-Package version: `0.1.1`. Covers fail-closed scoped Lucid model reads and writes, hardened raw
+Package version: `0.1.2`. Covers fail-closed scoped Lucid model reads and writes, hardened raw
 scoped queries, database-level scope constraints, and installed package consumption.
 
 ## Index
