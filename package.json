@@ -45,6 +45,7 @@
     "test:built-exports": "pnpm build && TEST_BUILT_EXPORTS=1 pnpm quick:test --files=tests/package_exports.spec.ts",
     "test:consumer": "node --import=@poppinss/ts-exec --enable-source-maps bin/test_consumer.ts",
     "check": "pnpm format:check && pnpm typecheck && pnpm test",
+    "check:changed": "node --import=@poppinss/ts-exec --enable-source-maps bin/check_changed.ts",
     "release": "bash bin/release_check.sh",
     "docs:check": "node --import=@poppinss/ts-exec --enable-source-maps bin/docs_check.ts",
     "docs:api": "typedoc",
