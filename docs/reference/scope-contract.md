@@ -20,8 +20,11 @@ cannot forge scope state.
   literal-dot aliases qualify the scope column against the active table reference at compile time.
 - **Clones, pagination, and `groupLimit()`**: scope state propagates through `applyQueryFlags()`
   and derived `from(scopedSubQuery)` queries.
-- **`UNION` / `UNION ALL`**: scoped queries reject raw callbacks, unscoped model queries, and
-  unscoped database builders as union branches.
+- **`UNION` / `UNION ALL`**. Choose the authorized scope for each branch. The root query's
+  scope does not filter other branches or require them to use the same key. A scoped root
+  rejects raw callbacks and plain database builders. A scoped model's `Model.query()` without
+  a scope decision fails its own scope check. When the model allows `Model.unscoped()`, that
+  explicit opt-out is accepted as a branch and can return rows from other scopes.
 
 ## Write and lifecycle enforcement
 
