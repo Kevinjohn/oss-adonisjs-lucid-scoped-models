@@ -1,11 +1,5 @@
 # Decision gaps
 
-No open implementation gaps for v0.1.2.
+The [scope contract](../docs/reference/scope-contract.md#read-and-query-builder-enforcement) describes refusal of unscoped branches. The [union checks](../src/query_builder.ts) reject missing decisions but allow an explicitly unscoped branch on a scoped root. The broader guide wording can therefore mislead callers. Whether to disallow that explicit opt-out is an open contract decision. They do not require every branch to select the same key. The [raw wrapper](../src/query.ts) likewise looks for registered state. The stories describe this distinction. No decision requiring a single key across a union was found.
 
-## Known architectural boundaries (by design)
-
-- Raw `db.from(...)` and `db.rawQuery(...)` calls do not go through Lucid's `ModelQueryBuilder`;
-  applications should use `forScopeQuery`, database triggers (`ScopeConstraints`), composite foreign
-  keys, or PostgreSQL Row-Level Security for defence in depth.
-- `ScopeConstraints` triggers validate child writes going forward and do not retroactively check
-  pre-existing rows or prevent concurrent parent deletion without composite foreign keys.
+[Database triggers](../src/migrations.ts) apply to future writes. They do not audit existing rows or guarantee parent-delete integrity. Review existing data, make parent keys immutable and use composite foreign keys where needed.
