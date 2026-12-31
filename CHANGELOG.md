@@ -4,6 +4,10 @@ All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented 
 
 ## Unreleased
 
+## 0.1.3 - 2026-12-31
+
+### Fixed
+
 - Preserve Lucid `WHERE` precedence and `.wrapExisting()` boundaries when scoped SQL is inspected
   before more predicates are added.
 
