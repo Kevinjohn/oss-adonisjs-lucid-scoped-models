@@ -29,6 +29,7 @@ function replayGroups(query: GroupedQuery, knexQuery: KnexWhere, groups: WhereNo
     return
   }
   for (const [first, ...rest] of groups) {
+    if (!first) continue
     const { method, wrappingMethod } = query.getWrappingMethod(first.method)
     knexQuery[wrappingMethod]((subquery: KnexWhere) => {
       subquery[method](...first.args)
@@ -44,12 +45,18 @@ function replayGroups(query: GroupedQuery, knexQuery: KnexWhere, groups: WhereNo
 function collectCallerGroups(grouped: GroupedQuery): WhereNode[][] {
   const groups: WhereNode[][] = []
   for (const collection of grouped.whereStack) {
+    if (collection.length === 0) {
+      if (groups.length > 0) groups.push([])
+      continue
+    }
     let target: WhereNode[] | undefined
     for (const node of collection) {
       const state = node[SCOPE_NODE]
       if (state) {
-        if (state.kind === 'replay') groups.push(...state.groups.map((group) => [...group]))
-        target = undefined
+        if (state.kind === 'replay') {
+          groups.push(...state.groups.map((group) => [...group]))
+          target = groups.at(-1)
+        }
         continue
       }
       if (!target) groups.push((target = []))

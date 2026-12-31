@@ -309,6 +309,38 @@ test.group('withScopeColumn — fail-closed reads & query builder hardening', (g
     )
   })
 
+  for (const wrapped of [false, true]) {
+    const grouping = wrapped ? 'explicit wrapExisting groups' : 'SQL operator precedence'
+    test(`inspecting scoped SQL preserves ${grouping} when adding a filter`, async ({ assert }) => {
+      const plain = ctx.conn.from('projects')
+      const raw = forScopeQuery(ctx.conn, {
+        table: 'projects',
+        column: 'company_id',
+        scopeId: 'co-a',
+      })
+      const model = Project.forScope('co-a')
+      for (const query of [plain, raw, model]) {
+        query.where('name', 'Alpha')
+        query.orWhere('name', 'Beta')
+        if (wrapped) query.wrapExisting()
+        query.orderBy('id', 'asc')
+      }
+
+      // Alpha has count 1. Only an explicit group should apply the count filter to Alpha.
+      const ids = (rows: { id: string }[]) => rows.map((row) => row.id)
+      const expected = ids(await plain.where('count', 2))
+      assert.deepEqual(expected, wrapped ? ['p-2'] : ['p-1', 'p-2'])
+      assert.deepEqual(ids(await raw.clone().where('count', 2)), expected)
+      assert.deepEqual(ids(await model.clone().where('count', 2)), expected)
+
+      raw.toSQL()
+      model.toSQL()
+      assert.deepEqual(ids(await raw.where('count', 2)), expected)
+      assert.deepEqual(ids(await raw.clone()), expected)
+      assert.deepEqual(ids(await model.where('count', 2)), expected)
+    })
+  }
+
   test('leading orWhere, wrapExisting().orWhere, and clearWhere cannot escape scope', async ({
     assert,
   }) => {

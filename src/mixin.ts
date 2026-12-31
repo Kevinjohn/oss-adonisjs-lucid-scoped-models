@@ -61,9 +61,10 @@ import {
  *   `.withCount()`, etc.), and bulk `.update()` / `.delete()` / `.increment()` / `.decrement()`
  *   without `Model.forScope(scopeId)`, `.withScopes((s) => s.applyScope(scopeId))`, or
  *   `Model.unscoped()` fail closed with `E_SCOPED_MODEL_MISSING_READ_SCOPE`.
- * - Caller predicates (including leading `.orWhere(...)` and `.wrapExisting().orWhere(...)`) are
- *   grouped inside the scope equality at SQL compilation time, `.clearWhere()` cannot strip the
- *   scope predicate, and table aliases (`.from({ alias: 'table' })`) are qualified dynamically.
+ * - Caller predicates (including leading `.orWhere(...)` and `.wrapExisting().orWhere(...)`) keep
+ *   Lucid's SQL precedence and explicit grouping while being isolated by the scope equality.
+ *   `.clearWhere()` cannot strip the scope predicate, and table aliases (`.from({ alias: 'table' })`)
+ *   are qualified dynamically.
  * - Saves, deletes, and `*Quietly()` writes require a valid scope value
  *   (`E_SCOPED_MODEL_MISSING_WRITE_SCOPE`), persisted rows cannot change their scope column
  *   (`E_SCOPED_MODEL_IMMUTABLE_SCOPE`), and `Model.truncate()` always fails closed.

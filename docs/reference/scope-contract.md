@@ -11,9 +11,9 @@ cannot forge scope state.
   relation sub-queries (`whereHas`, `whereDoesntHave`, `has`, `doesntHave`, `withCount`,
   `withAggregate`, `loadCount`, `loadAggregate`), and unscoped bulk model writes
   (`Model.query().update()`, `.delete()`, `.del()`, `.increment()`, `.decrement()`).
-- **Predicate isolation**: when SQL is compiled, every caller `WHERE` group — including leading
-  `.orWhere(...)` and `.wrapExisting().orWhere(...)` — is wrapped into one parenthesised group
-  ANDed with the required scope equality.
+- **Predicate isolation**: the caller's `WHERE` expression is grouped with the required scope
+  equality while preserving Lucid's SQL precedence and explicit `.wrapExisting()` boundaries.
+  Inspecting SQL before adding more predicates does not change the result.
 - **`.clearWhere()` resilience**: clearing `WHERE` clauses removes caller predicates only; the
   private scope state re-injects the scope predicate when SQL is compiled.
 - **Dynamic table-alias qualification**: `.from({ p: 'projects' })`, `.from('projects as p')`, and

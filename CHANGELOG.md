@@ -2,6 +2,11 @@
 
 All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented in this file.
 
+## Unreleased
+
+- Preserve Lucid `WHERE` precedence and `.wrapExisting()` boundaries when scoped SQL is inspected
+  before more predicates are added.
+
 ## 0.1.2 - 2026-12-27
 
 - Move the guides and generated API reference to Astro Starlight. The documentation build checks
