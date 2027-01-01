@@ -42,6 +42,10 @@ type WrappedMethod = { [WRAPPED_METHOD]?: string }
 
 const propagating = new WeakSet<object>()
 
+export function isWrappedMethod(method: unknown, name: string): boolean {
+  return typeof method === 'function' && (method as WrappedMethod)[WRAPPED_METHOD] === name
+}
+
 function wrapApplyQueryFlags(original: ApplyQueryFlags): ApplyQueryFlags {
   return function (this: ScopedQueryLike, clone: ScopedQueryLike) {
     if (propagating.has(clone)) return original.call(this, clone)
@@ -132,7 +136,7 @@ function planWrapper<Method extends object>(
   if (typeof original !== 'function') {
     throw new InvalidArgumentsException(`Expected a query builder method: ${name}`)
   }
-  if ((original as WrappedMethod)[WRAPPED_METHOD] === name) return []
+  if (isWrappedMethod(original, name)) return []
   const value = wrap(original as Method)
   Object.defineProperty(value, WRAPPED_METHOD, { value: name })
   return [{ name, value, previous: Object.getOwnPropertyDescriptor(prototype, name) }]

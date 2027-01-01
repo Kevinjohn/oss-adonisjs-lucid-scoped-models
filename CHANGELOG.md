@@ -4,6 +4,13 @@ All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented 
 
 ## Unreleased
 
+## 0.1.4 - 2027-01-01
+
+### Fixed
+
+- Bind the persisted scope once when updating or deleting a model instance. Child,
+  different-model and unwrapped builders retain the explicit filter, as do inner scope columns.
+
 ## 0.1.3 - 2026-12-31
 
 ### Fixed
