@@ -8,8 +8,8 @@ All notable changes to `@kevinjohn/adonisjs-lucid-scoped-models` are documented 
 
 ### Fixed
 
-- Bind the persisted scope once when updating or deleting a model instance. Custom query
-  builders that do not apply the scope automatically still receive an explicit filter.
+- Bind the persisted scope once when updating or deleting a model instance. Child,
+  different-model and unwrapped builders retain the explicit filter, as do inner scope columns.
 
 ## 0.1.3 - 2026-12-31
 

@@ -36,6 +36,7 @@ import {
   PROTOCOL,
   PROTOCOL_VERSION,
   registerScopedModel,
+  resolveScopedModelMeta,
   SCOPED_MODEL,
   setQueryScope,
 } from './state.ts'
@@ -243,11 +244,12 @@ export function withScopeColumn<K extends ScopeKeyType = 'string'>(options: Scop
         // Guard against mixins such as withSoftDeletes returning a custom { del, delete } handle.
         if (query && typeof query.where === 'function') {
           setQueryScope(query, { kind: 'scoped', column, value: persistedScope })
-          // Only a wrapped root builder for this model applies the scope during compilation.
+          // The wrapped root builder compiles only the concrete model’s outermost scope.
           const scopedQuery = query as QueryWithScopedWhere
           if (
             scopedQuery.isChildQuery ||
             scopedQuery.model !== this.constructor ||
+            resolveScopedModelMeta(this.constructor as LucidModel) !== meta ||
             !isWrappedMethod(scopedQuery.applyWhere, 'applyWhere')
           ) {
             query.where(column, persistedScope)

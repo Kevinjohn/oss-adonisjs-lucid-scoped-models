@@ -667,6 +667,34 @@ test.group(
       assert.equal(reassigned.name, 'Alpha')
     })
 
+    test('retains the company filter when a subclass adds a project scope', async ({ assert }) => {
+      class ProjectTask extends compose(
+        BaseModel,
+        withScopeColumn({ column: 'company_id' }),
+        withScopeColumn({ column: 'project_id' })
+      ) {
+        static table = 'tasks'
+        @column({ isPrimary: true })
+        declare id: string
+        @column()
+        declare companyId: string
+        @column()
+        declare projectId: string
+        @column()
+        declare title: string
+      }
+
+      const task = await ProjectTask.forScope('p-1').where('id', 't-1').firstOrFail()
+      await ctx.conn.from('tasks').where('id', task.id).update({ company_id: 'co-b' })
+      task.title = 'Stale update'
+      await task.save()
+      const current = () => ctx.conn.from('tasks').where('id', task.id).first()
+      const afterSave = await current()
+      assert.equal(afterSave.title, 'A1')
+      await task.delete()
+      assert.isNotNull(await current())
+    })
+
     test('adds an explicit filter when a custom builder cannot apply the persisted scope', ({
       assert,
     }) => {
