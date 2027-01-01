@@ -30,7 +30,7 @@ import {
   E_SCOPED_MODEL_MISSING_WRITE_SCOPE,
   E_SCOPED_MODEL_UNSCOPED_DISALLOWED,
 } from './errors.ts'
-import { extendModelQueryBuilder } from './query_builder.ts'
+import { extendModelQueryBuilder, isWrappedMethod } from './query_builder.ts'
 import {
   assertScopedColumnMapping,
   PROTOCOL,
@@ -52,6 +52,12 @@ import {
   resolveKeyType,
   snakeToCamel,
 } from './validation.ts'
+
+type QueryWithScopedWhere = {
+  applyWhere?: unknown
+  isChildQuery?: boolean
+  model?: unknown
+}
 
 /**
  * Composes a Lucid model with fail-closed scope isolation on reads, writes, bulk queries,
@@ -237,7 +243,15 @@ export function withScopeColumn<K extends ScopeKeyType = 'string'>(options: Scop
         // Guard against mixins such as withSoftDeletes returning a custom { del, delete } handle.
         if (query && typeof query.where === 'function') {
           setQueryScope(query, { kind: 'scoped', column, value: persistedScope })
-          query.where(column, persistedScope)
+          // Only a wrapped root builder for this model applies the scope during compilation.
+          const scopedQuery = query as QueryWithScopedWhere
+          if (
+            scopedQuery.isChildQuery ||
+            scopedQuery.model !== this.constructor ||
+            !isWrappedMethod(scopedQuery.applyWhere, 'applyWhere')
+          ) {
+            query.where(column, persistedScope)
+          }
         }
         return query
       }

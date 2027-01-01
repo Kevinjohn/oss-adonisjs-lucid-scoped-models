@@ -11,6 +11,7 @@ import { test } from '@japa/runner'
 import { compose } from '@adonisjs/core/helpers'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { BaseModel, beforeSave, belongsTo, column, hasMany } from '@adonisjs/lucid/orm'
+import type { QueryClientContract } from '@adonisjs/lucid/types/database'
 import { errors as lucidErrors } from '@adonisjs/lucid'
 import type { BelongsTo, HasMany } from '@adonisjs/lucid/types/relations'
 import { errors, extendModelQueryBuilder, forScopeQuery, withScopeColumn } from '../index.ts'
@@ -619,6 +620,88 @@ test.group(
       assert.equal(created.name, 'Quiet Updated')
       await created.deleteQuietly()
       assert.isNull(await Project.forScope('co-a').where('id', 'p-quiet').first())
+    })
+
+    test('instance update and delete bind the persisted scope once and stay tenant isolated', async ({
+      assert,
+    }) => {
+      const statements: Array<{ sql: string; bindings: unknown[] }> = []
+      const capture = (query: { sql: string; bindings: unknown[] }) => {
+        if (/^(update|delete)\b/i.test(query.sql)) statements.push(query)
+      }
+      const knex = ctx.conn.getWriteClient()
+      knex.on('query', capture)
+
+      try {
+        const row = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+        row.name = 'Updated Alpha'
+        await row.save()
+        const updated = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+        assert.equal(updated.name, 'Updated Alpha')
+        assert.equal(await Project.forScope('co-b').where('id', 'p-1').first(), null)
+
+        await row.delete()
+        assert.equal(await Project.forScope('co-a').where('id', 'p-1').first(), null)
+        const otherTenantRow = await Project.forScope('co-b').where('id', 'p-3').firstOrFail()
+        assert.equal(otherTenantRow.name, 'Gamma')
+      } finally {
+        knex.off('query', capture)
+      }
+
+      assert.lengthOf(statements, 2)
+      for (const statement of statements) {
+        assert.lengthOf(statement.sql.match(/\bcompany_id\b/g) ?? [], 1, statement.sql)
+        assert.equal(statement.bindings.filter((binding) => binding === 'co-a').length, 1)
+      }
+    })
+
+    test('stale instances cannot update or delete a row reassigned to another company', async ({
+      assert,
+    }) => {
+      const row = await Project.forScope('co-a').where('id', 'p-1').firstOrFail()
+      await ctx.conn.from('projects').where('id', row.id).update({ company_id: 'co-b' })
+      row.name = 'Stale update'
+      await row.save()
+      await row.delete()
+      const reassigned = await Project.forScope('co-b').where('id', row.id).firstOrFail()
+      assert.equal(reassigned.name, 'Alpha')
+    })
+
+    test('adds an explicit filter when a custom builder cannot apply the persisted scope', ({
+      assert,
+    }) => {
+      const applyWhere = Reflect.get(Project.query(), 'applyWhere')
+      class QueryBase extends BaseModel {
+        static table = 'projects'
+        builder = { model: this.constructor, isChildQuery: false, applyWhere }
+
+        $getQueryFor(
+          _action: 'insert' | 'update' | 'delete' | 'refresh',
+          _client: QueryClientContract
+        ): any {
+          const calls: Array<[string, unknown]> = []
+          return {
+            ...this.builder,
+            calls,
+            where(columnName: string, value: unknown) {
+              calls.push([columnName, value])
+            },
+          }
+        }
+      }
+      class QueryProbe extends compose(QueryBase, withScopeColumn({ column: 'company_id' })) {
+        @column()
+        declare companyId: string
+      }
+
+      const row = new QueryProbe()
+      row.companyId = 'co-a'
+      row.$isPersisted = true
+      row.$original = { companyId: 'co-a' }
+      for (const override of [{ isChildQuery: true }, { model: Task }, { applyWhere: undefined }]) {
+        row.builder = { model: QueryProbe, isChildQuery: false, applyWhere, ...override }
+        assert.deepEqual(row.$getQueryFor('update', ctx.conn).calls, [['company_id', 'co-a']])
+      }
     })
 
     test('blocks a late @beforeSave hook that mutates the scope column', async ({ assert }) => {
